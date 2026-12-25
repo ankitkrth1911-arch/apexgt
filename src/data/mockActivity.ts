@@ -1,0 +1,103 @@
+import type { ActivityEntry, AppNotification } from '@/types'
+
+export const mockActivity: ActivityEntry[] = [
+  {
+    id: 'a1',
+    agentId: 'analyst',
+    title: 'received a new inquiry',
+    detail: 'Northwind Studio · client portal with quote approvals',
+    time: 'Just now',
+    tone: 'info',
+  },
+  {
+    id: 'a2',
+    agentId: 'analyst',
+    title: 'extracted 7 requirements',
+    detail: 'Confidence 94% · 2 flagged for review',
+    time: '2 min ago',
+    tone: 'success',
+  },
+  {
+    id: 'a3',
+    agentId: 'sales',
+    title: 'generated quotation Q-2041',
+    detail: '$23,800 · 41% margin · awaiting approval',
+    time: '4 min ago',
+    tone: 'success',
+  },
+  {
+    id: 'a4',
+    agentId: 'operations',
+    title: 'created three business tasks',
+    detail: 'Delivery plan for Northwind Studio',
+    time: '6 min ago',
+    tone: 'success',
+  },
+  {
+    id: 'a5',
+    agentId: 'finance',
+    title: 'flagged an overdue invoice',
+    detail: 'INV-118 · Meridian Foods · 3 days overdue',
+    time: '18 min ago',
+    tone: 'warning',
+  },
+  {
+    id: 'a6',
+    agentId: 'support',
+    title: 'sent onboarding sequence',
+    detail: 'Arcadia Labs · 5-step sequence delivered',
+    time: '32 min ago',
+    tone: 'success',
+  },
+  {
+    id: 'a7',
+    agentId: 'sales',
+    title: 'qualified a new lead',
+    detail: 'Meridian Foods · score 91/100',
+    time: '44 min ago',
+    tone: 'info',
+  },
+  {
+    id: 'a8',
+    agentId: 'operations',
+    title: 'completed workflow run',
+    detail: 'Inbound lead to delivery · 2m 41s',
+    time: '1 hour ago',
+    tone: 'success',
+  },
+]
+
+export const mockNotifications: AppNotification[] = [
+  {
+    id: 'n1',
+    title: 'Quotation needs approval',
+    body: 'Q-2041 for Northwind Studio is ready to send. $23,800.',
+    time: '4m ago',
+    read: false,
+    kind: 'approval',
+  },
+  {
+    id: 'n2',
+    title: 'Agent paused unexpectedly',
+    body: 'Finance Controller paused after three retry attempts on the ledger sync.',
+    time: '18m ago',
+    read: false,
+    kind: 'warning',
+  },
+  {
+    id: 'n3',
+    title: 'Workflow run completed',
+    body: 'Inbound lead to delivery finished successfully in 2m 41s.',
+    time: '1h ago',
+    read: false,
+    kind: 'success',
+  },
+  {
+    id: 'n4',
+    title: 'Weekly report is ready',
+    body: 'Operations digest for Oct 27 – Nov 02 is available to download.',
+    time: '3h ago',
+    read: true,
+    kind: 'info',
+  },
+]
