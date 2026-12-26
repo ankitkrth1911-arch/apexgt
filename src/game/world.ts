@@ -1983,7 +1983,7 @@ export function buildGlbCar(carId: CarId, color: number, wheelStyle = 0, rimColo
         }
         return tailMat;
       }
-      if (/headlight|light_emiss|lights1/.test(n)) {
+      if (/headlight|light_emiss|lights1|emissive1/.test(n)) {
         if (!headlightMat) {
           headlightMat = (mt as THREE.MeshStandardMaterial).clone();
           headlightMat.emissive = new THREE.Color(0xeef5ff);
@@ -2022,11 +2022,13 @@ export function buildGlbCar(carId: CarId, color: number, wheelStyle = 0, rimColo
 
   // Merge static non-wheel meshes by material (e.g. M4 Comp: 164 meshes -> ~14 draw calls!)
   {
-    clone.updateMatrixWorld(true);
+    group.updateMatrixWorld(true);
+    const invNorm = norm.matrixWorld.clone().invert();
+    const relMat = new THREE.Matrix4();
     const isWheelMesh = (o: THREE.Object3D): boolean => {
       let c: THREE.Object3D | null = o;
       while (c) {
-        if (/^3DWheel.*(Front|Rear).*[LR]$/i.test(c.name)) return true;
+        if (/^3DWheel.*(Front|Rear).*[LR](_\d+)?$/i.test(c.name)) return true;
         c = c.parent;
       }
       return false;
@@ -2037,7 +2039,8 @@ export function buildGlbCar(carId: CarId, color: number, wheelStyle = 0, rimColo
       if (!m.isMesh || Array.isArray(m.material) || isWheelMesh(m)) return;
       const mat = m.material as THREE.Material;
       const gsrc = (m.geometry as THREE.BufferGeometry).clone();
-      gsrc.applyMatrix4(m.matrixWorld);
+      relMat.multiplyMatrices(invNorm, m.matrixWorld);
+      gsrc.applyMatrix4(relMat);
       gsrc.deleteAttribute('tangent');
       const attrKey = Object.keys(gsrc.attributes).sort().join(',');
       const key = `${mat.uuid}|${attrKey}`;
@@ -2065,10 +2068,10 @@ export function buildGlbCar(carId: CarId, color: number, wheelStyle = 0, rimColo
   const wheelSpin: THREE.Group[] = [];
   const wheelWorld: THREE.Vector3[] = [];
   const wDefs = [
-    { re: /3DWheel.*Front.*L$/i, front: true },
-    { re: /3DWheel.*Front.*R$/i, front: true },
-    { re: /3DWheel.*Rear.*L$/i, front: false },
-    { re: /3DWheel.*Rear.*R$/i, front: false },
+    { re: /3DWheel.*Front.*L(_\d+)?$/i, front: true },
+    { re: /3DWheel.*Front.*R(_\d+)?$/i, front: true },
+    { re: /3DWheel.*Rear.*L(_\d+)?$/i, front: false },
+    { re: /3DWheel.*Rear.*R(_\d+)?$/i, front: false },
   ];
   for (const wd of wDefs) {
     let found: THREE.Object3D | null = null;

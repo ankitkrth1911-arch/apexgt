@@ -514,7 +514,7 @@ export class Game {
             <div class="selection-card panel" id="menu-summary"></div>
             <div class="car-preview-card" id="menu-car-preview">
               <div id="menu-car-stage"></div>
-              <div id="menu-car-name">Falcon GT</div>
+              <div id="menu-car-name">Apex M4 Comp</div>
               <div id="menu-car-sub">Selected Vehicle</div>
             </div>
           </div>
@@ -547,7 +547,7 @@ export class Game {
         <div class="topbar"><button class="back-btn" data-back>Back</button><h2>Garage</h2><span class="chip" id="garage-car-chip"></span><button class="back-btn" id="btn-garage-builder" style="margin-left:auto">Engine Builder</button></div>
         <div class="garage-stage">
           <div style="width:100%;max-width:1180px">
-            <div class="garage-head"><div class="panel"><h3 id="garage-name">Falcon GT</h3><div class="color-row" id="garage-colors"></div><div class="color-row" id="garage-wheels"></div></div></div>
+            <div class="garage-head"><div class="panel"><h3 id="garage-name">Apex M4 Comp</h3><div class="color-row" id="garage-colors"></div><div class="color-row" id="garage-wheels"></div></div></div>
             <div class="car-cards" id="garage-cards" style="margin-top:14px"></div>
             <div id="garage-note" style="text-align:center;font-size:13px;color:#ffb27a;min-height:18px;margin-top:2px"></div>
           </div>
@@ -572,7 +572,7 @@ export class Game {
           </div>
           <aside class="store-preview-pane">
             <div id="store-car-stage"></div>
-            <div id="store-car-name">Falcon GT</div>
+            <div id="store-car-name">Apex M4 Comp</div>
             <div id="store-car-meta">Live 3D Preview</div>
           </aside>
         </div>
@@ -610,7 +610,7 @@ export class Game {
             <tr><td><kbd>Esc</kbd> / <kbd>P</kbd></td><td>Pause</td></tr>
             <tr><td><kbd>M</kbd></td><td>Mute sound</td></tr>
           </table>
-          <p style="color:#93a7bd;font-size:13px;line-height:1.65;margin:18px 0 0">Finish in the top 3 for extra stars. Collisions cause damage and slow the car down — a clean lap earns an achievement. Oil spills slash your grip, construction zones and traffic will ruin your race if you clip them. Beat levels to unlock the Muscle (Lv2), Truck (Lv4) and Formula (Lv6) cars. Touch controls appear automatically on mobile.</p>
+          <p style="color:#93a7bd;font-size:13px;line-height:1.65;margin:18px 0 0">Finish in the top 3 for extra stars. Collisions cause damage and slow the car down — a clean lap earns an achievement. Oil spills slash your grip, construction zones and traffic will ruin your race if you clip them. Beat levels to unlock the Classic M3 E36 (Lv2), Apex i4 M50 AWD (Lv4) and Apex M4 GT3 EVO (Lv6) cars. Touch controls appear automatically on mobile.</p>
         </div></div>
       </div>
 

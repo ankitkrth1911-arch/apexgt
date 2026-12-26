@@ -36,7 +36,7 @@ export class AudioEngine {
   private whistleGain: GainNode | null = null;
   muted = false;
 
-  /** Per-car-type engine timbre (sports bright, muscle/truck low and throaty, formula screams). */
+  /** Per-car-type engine timbre (keys kept for save compatibility: sports=M4 Comp, muscle=M3 E36, truck=i4 M50 AWD, formula=M4 GT3 EVO). */
   setCarVoice(id: string) {
     const v: Record<string, { f: number; base: number }> = {
       sports: { f: 1, base: 430 }, muscle: { f: 0.62, base: 260 },
