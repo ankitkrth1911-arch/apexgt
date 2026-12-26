@@ -9,7 +9,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
-  CARS, CAR_ORDER, PAINTS, ENVS, buildScene, buildCar, disposeScene, setCarPaint,
+  CARS, CAR_ORDER, PAINTS, ENVS, buildScene, disposeScene, setCarPaint,
   ParticleSystem, clamp, lerp, wrapAngle, mulberry32, buildEnvironmentScene, addFresnelRim, makeRockGeometry, rockMaterial, TyreTracks, flameMatBack, flameMatUp, realTextures, realRockTemplates, buildGlbCar, realCarTemplates, CAR_GLB_PATHS, realTreeTemplate, realBushTemplate, realFernTemplate, WHEEL_STYLES,
   type CarId, type CarSpec, type EnvId, type SceneContext, type CarVisual, type TrackData,
 } from './world';
@@ -1662,7 +1662,7 @@ export class Game {
     const startEnv = levelConfig(this.previewLevel).track;
     this.showLoading('Loading APEX GP', 10);
     await Promise.all([
-      this.loadCarAsset(this.save.carId),
+      ...CAR_ORDER.map(id => this.loadCarAsset(id)),
       this.ensureEnvAssets(startEnv, (stage, pct) => this.setLoadingProgress(stage, pct * 0.85)),
     ]);
     this.setLoadingProgress('Preparing scene & shaders', 90);
@@ -1879,15 +1879,19 @@ export class Game {
   private makePlayerVisual(spec: CarSpec, color: number): CarVisual {
     const glb = buildGlbCar(spec.id, color, this.save.wheelStyle, this.save.wheelColor);
     if (glb) return glb;
-    return buildCar(spec, color, false, { wheelStyle: this.save.wheelStyle, rimColor: this.save.wheelColor });
+    // Never substitute an old box-built car: reuse any loaded approved GLB car or raise a clear error
+    for (const id of CAR_ORDER) {
+      const alt = buildGlbCar(id, color, this.save.wheelStyle, this.save.wheelColor);
+      if (alt) return alt;
+    }
+    throw new Error(`[Apex GP] Approved GLB car model missing: ${CAR_GLB_PATHS[spec.id]}`);
   }
 
   private makeRacer(name: string, isPlayer: boolean, spec: CarSpec, color: number, css: string, style: DriverStyle | 'player', scene: THREE.Scene): Racer {
     const RIM_TINTS = [0xffffff, 0x8a8f96, 0x3d4046, 0xd8a94e];
     const ws = isPlayer ? this.save.wheelStyle : Math.floor(Math.random() * 4);
     const wc = isPlayer ? this.save.wheelColor : RIM_TINTS[Math.floor(Math.random() * 4)];
-    const vis = buildGlbCar(spec.id, color, ws, wc)
-      ?? (isPlayer ? this.makePlayerVisual(spec, color) : buildCar(spec, color));
+    const vis = buildGlbCar(spec.id, color, ws, wc) ?? this.makePlayerVisual(spec, color);
     scene.add(vis.group);
     const g = vis.group;
     g.rotation.order = 'YXZ';
@@ -1954,7 +1958,7 @@ export class Game {
     this.audio.init();
     this.showLoading(`Preparing ${ENVS[cfg.track].name}`, 12);
     await Promise.all([
-      this.loadCarAsset(),
+      ...CAR_ORDER.map(id => this.loadCarAsset(id)),
       this.ensureEnvAssets(cfg.track, (stage, pct) => this.setLoadingProgress(stage, pct)),
     ]);
     this.setLoadingProgress('Building track & physics', 90);
@@ -2223,7 +2227,8 @@ export class Game {
       const type = types[i % types.length];
       const spec = CARS[type];
       const vis = buildGlbCar(spec.id, palette[i % palette.length], i % 4, 0x8a8f96)
-        ?? buildCar(spec, palette[i % palette.length], true);
+        ?? buildGlbCar('sports', palette[i % palette.length], i % 4, 0x8a8f96);
+      if (!vis) continue;
       vis.group.rotation.order = 'YXZ';
       ctx.scene.add(vis.group);
       const idxF = 90 + ((i + rnd() * 0.6) / Math.max(1, cfg.traffic)) * (td.count - 180);
