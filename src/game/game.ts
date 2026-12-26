@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
-import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -1554,6 +1553,10 @@ export class Game {
   }
 
   private teardownScene() {
+    this.playerSpot = null;
+    this.playerVolBeams = [];
+    this.underglowLight = null;
+    this.lastCubePos.set(1e9, 0, 0);
     if (this.tracks) { this.tracks.dispose(); this.tracks = null; }
     if (this.ctx) { disposeScene(this.ctx.scene); this.ctx = null; }
     this.racers = []; this.player = null; this.traffic = []; this.obstacles = []; this.oils = [];
@@ -1582,9 +1585,7 @@ export class Game {
   }
 
   private sharedDraco: DRACOLoader | null = null;
-  private sharedKtx2: KTX2Loader | null = null;
   private envAssetsLoaded: Partial<Record<EnvId, boolean>> = {};
-  private carAssetLoaded = false;
   private destroyedShown = false;
 
   private getDraco(): DRACOLoader {
@@ -1593,15 +1594,6 @@ export class Game {
       this.sharedDraco.setDecoderPath('/draco/');
     }
     return this.sharedDraco;
-  }
-
-  private getKtx2(): KTX2Loader {
-    if (!this.sharedKtx2) {
-      this.sharedKtx2 = new KTX2Loader();
-      this.sharedKtx2.setTranscoderPath('/basis/');
-      this.sharedKtx2.detectSupport(this.renderer);
-    }
-    return this.sharedKtx2;
   }
 
   private async init() {
