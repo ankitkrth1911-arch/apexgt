@@ -834,7 +834,7 @@ export class Game {
       ctx.td.roadMat.envMapIntensity = lerp(0.38, 1.55, wet);
       // Wet asphalt softens micro-aggregate normal so specular puddle reflections read crisply
       ctx.td.roadMat.normalScale.setScalar(lerp(0.22, 0.08, wet));
-      ctx.td.roadMat.needsUpdate = true;
+      // NO needsUpdate = true here — avoids synchronous GLSL shader recompilation!
     }
     if (ctx.td.roadWetUniform) {
       ctx.td.roadWetUniform.value = p.wetness;
@@ -854,11 +854,11 @@ export class Game {
         if (m.emissiveIntensity !== undefined) m.emissiveIntensity = lerp(0.18, 0.95, glow);
       }
     }
-    if (this.save.quality !== 'low') {
-      const pm = p.hdriKey ? this.pmremByWeather[p.hdriKey] : undefined;
-      ctx.scene.environment = pm ?? this.envTexByEnv[ctx.env.id] ?? null;
-      (ctx.scene as any).environmentIntensity = p.envIntensity;
-    }
+    // Keep scene.environment bound across quality changes to prevent 50s PBR shader recompilation!
+    const pm = p.hdriKey ? this.pmremByWeather[p.hdriKey] : undefined;
+    const targetEnv = pm ?? this.envTexByEnv[ctx.env.id] ?? null;
+    if (ctx.scene.environment !== targetEnv && targetEnv) ctx.scene.environment = targetEnv;
+    (ctx.scene as any).environmentIntensity = this.save.quality === 'low' ? 0.14 : p.envIntensity;
     for (const r of this.racers) {
       r.vis.group.traverse(o => {
         if ((o as THREE.SpotLight).isSpotLight) (o as THREE.SpotLight).intensity = p.headlight;
@@ -866,14 +866,28 @@ export class Game {
     }
   }
 
+  private qualityQueued = false;
+
   private cycleQuality() {
     const order: Quality[] = ['ultra', 'high', 'medium', 'low'];
     const next = order[(order.indexOf(this.save.quality) + 1) % order.length];
     this.save.quality = next;
     this.saveNow();
-    this.applyQuality();
-    const desc = next === 'low' ? 'Reflections, AO, blur and bloom off' : next === 'medium' ? 'Balanced quality' : next === 'ultra' ? '4K shadows, max reflections & FX' : 'Full quality';
-    this.toast(`Graphics: ${next[0].toUpperCase() + next.slice(1)}`, desc);
+    // Update labels immediately so UI feels instant, then apply settings on next frame (coalesces rapid clicks!)
+    const label = next[0].toUpperCase() + next.slice(1);
+    const ql = this.root.querySelector('#quality-label');
+    if (ql) ql.textContent = label;
+    const qp = this.root.querySelector('#btn-quality-pause');
+    if (qp) qp.textContent = `Graphics: ${label}`;
+    const desc = next === 'low' ? 'Low-cost FX & shadows' : next === 'medium' ? 'Balanced quality' : next === 'ultra' ? 'Max reflections & sharp shadows' : 'Full quality';
+    this.toast(`Graphics: ${label}`, desc);
+    if (!this.qualityQueued) {
+      this.qualityQueued = true;
+      requestAnimationFrame(() => {
+        this.qualityQueued = false;
+        this.applyQuality();
+      });
+    }
   }
 
   private applyQuality() {
@@ -884,22 +898,23 @@ export class Game {
     if (this.blurPass) { this.blurPass.enabled = q !== 'low'; }
     if (this.renderer) {
       const target = Math.min(this.pixelRatioCap, q === 'low' ? 1 : q === 'ultra' ? 1.75 : 1.5);
-      if (Math.abs(target - this.pixelRatio) > 0.01) { this.pixelRatio = target; this.renderer.setPixelRatio(target); }
-      this.onResize();
+      // Only resize composer/bloom render targets when DPR actually changes!
+      if (Math.abs(target - this.pixelRatio) > 0.01) {
+        this.pixelRatio = target;
+        this.renderer.setPixelRatio(target);
+        this.onResize();
+      }
     }
     const ctx = this.ctx;
     if (ctx) {
-      const sh = q === 'low' ? 1024 : q === 'ultra' ? 4096 : 2048;
+      // Cap shadow map at 2048 on integrated Radeon (avoids 4096 allocation freeze!)
+      const sh = (q === 'low' || q === 'medium') ? 1024 : 2048;
       if (ctx.sun.shadow.mapSize.x !== sh) {
         ctx.sun.shadow.mapSize.set(sh, sh);
         ctx.sun.shadow.map?.dispose();
         ctx.sun.shadow.map = null;
       }
-      ctx.scene.environment = q === 'low' ? null : (this.envTexByEnv[ctx.env.id] ?? null);
-      (ctx.scene as any).environmentIntensity = ctx.env.id === 'city' ? 0.35 : ctx.env.id === 'desert' ? 0.55 : 0.65;
-      if (ctx.td.groundMesh && ctx.td.groundMatAO && ctx.td.groundMatPlain) {
-        ctx.td.groundMesh.material = q === 'low' ? ctx.td.groundMatPlain : ctx.td.groundMatAO;
-      }
+      // Keep ground material & scene.environment bound — NEVER swap/null them (prevents 50s shader recompile!)
       for (const m of ctx.aoDecals) m.visible = q !== 'low';
       if (ctx.hazeGroup) ctx.hazeGroup.visible = q !== 'low';
       if (ctx.sunShafts) ctx.sunShafts.visible = q !== 'low';
@@ -1639,10 +1654,26 @@ export class Game {
   }
 
   private async init() {
-    // Stage 1/2: Show interactive Main Menu IMMEDIATELY without blocking on 3D assets!
+    // Load ONLY selected real GLB car + active menu map assets BEFORE revealing the game!
+    // Prevents the old-version procedural box-car flash & mid-menu pop-in freeze.
+    const startEnv = levelConfig(this.previewLevel).track;
+    this.showLoading('Loading APEX GP', 10);
+    await Promise.all([
+      this.loadCarAsset(this.save.carId),
+      this.ensureEnvAssets(startEnv, (stage, pct) => this.setLoadingProgress(stage, pct * 0.85)),
+    ]);
+    this.setLoadingProgress('Preparing scene & shaders', 90);
     await this.loadMenuScene(this.previewLevel, true);
-    // Stage 3: Load selected hero car + current track assets progressively in the background
-    void this.progressiveStartupLoad();
+    if (this.ctx) {
+      this.applyWeather();
+      // Pre-compile scene shaders once behind the loading screen
+      try { this.renderer.compile(this.ctx.scene, this.camera); } catch { /* ignore */ }
+    }
+    this.rebuildMenuPreview(true);
+    this.hideLoading();
+    // Background-prefetch remaining cars & HDRIs silently after the real upgraded menu is live
+    void Promise.all(CAR_ORDER.filter(id => id !== this.save.carId).map(id => this.loadCarAsset(id)));
+    void this.prefetchRemainingHdris();
   }
 
   private async progressiveStartupLoad() {
@@ -3465,7 +3496,7 @@ export class Game {
           }
         } else if (this.player && (qCube === 'low' || qCube === 'medium') && this.player.vis.paintMat.envMap === this.playerCubeRT?.texture) {
           this.player.vis.paintMat.envMap = null;
-          this.player.vis.paintMat.needsUpdate = true;
+          // No needsUpdate = true here — avoids stalling the frame!
         }
         // Automatic dynamic resolution scaling to keep integrated Radeon steady (target ~60 FPS, floor 0.75 DPR)
         if (this.mode === 'race' && !this.paused && this.renderer) {
