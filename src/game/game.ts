@@ -177,7 +177,8 @@ interface SaveData {
   quality: Quality;
   weather: WeatherId;
   speedUnit: 'kmh' | 'mph';
-  coins: number; ownedParts: Record<string, number>; build: Record<string, number>;
+  coins: number; xp: number; champPoints: number;
+  ownedParts: Record<string, number>; build: Record<string, number>;
   ownedCars: CarId[]; ownedCosmetics: string[]; cosmetics: CosmeticsSave;
   wheelStyle: number; wheelColor: number; claimedTasks: string[]; tutorialDone: boolean;
   stats: { wins: number; races: number; topSpeed: number; maxDrift: number; driftScore: number; jumps: number; cleanLaps: number };
@@ -186,7 +187,7 @@ const SAVE_KEY = 'apex-gp-save-v1';
 function defaultSave(): SaveData {
   return {
     version: 1, unlockedLevel: 1, completed: {}, achievements: [], carId: 'sports', color: PAINTS[0].color,
-    level: 1, muted: false, quality: 'high', weather: 'auto', speedUnit: 'kmh', coins: 600, ownedParts: {}, build: {},
+    level: 1, muted: false, quality: 'high', weather: 'auto', speedUnit: 'kmh', coins: 600, xp: 0, champPoints: 0, ownedParts: {}, build: {},
     ownedCars: ['sports'], ownedCosmetics: [], cosmetics: { ...DEFAULT_COSMETICS },
     wheelStyle: 0, wheelColor: 0xffffff, claimedTasks: [], tutorialDone: false,
     stats: { wins: 0, races: 0, topSpeed: 0, maxDrift: 0, driftScore: 0, jumps: 0, cleanLaps: 0 },
@@ -209,6 +210,8 @@ function loadSave(): SaveData {
       ...d, ...parsed, quality, weather, speedUnit,
       completed: parsed.completed ?? {}, achievements: parsed.achievements ?? [],
       coins: typeof parsed.coins === 'number' && Number.isFinite(parsed.coins) ? Math.max(0, Math.floor(parsed.coins)) : 600,
+      xp: typeof parsed.xp === 'number' && Number.isFinite(parsed.xp) ? Math.max(0, Math.floor(parsed.xp)) : 0,
+      champPoints: typeof parsed.champPoints === 'number' && Number.isFinite(parsed.champPoints) ? Math.max(0, Math.floor(parsed.champPoints)) : 0,
       ownedParts: parsed.ownedParts ?? {}, build: parsed.build ?? {},
       ownedCars,
       ownedCosmetics: Array.isArray(parsed.ownedCosmetics) ? parsed.ownedCosmetics : [],
@@ -967,6 +970,7 @@ export class Game {
     const cl = this.el('coins-label'); if (cl) cl.textContent = `${s.coins}c`;
     this.el('menu-stats').innerHTML = `
       <span class="chip hot">Level ${clamp(s.level, 1, 10)} · ${levelConfig(clamp(s.level, 1, 10)).name}</span>
+      <span class="chip">${s.champPoints} PTS · ${s.xp} XP</span>
       <span class="chip">Unlocked ${s.unlockedLevel}/10</span>
       <span class="chip">Wins ${s.stats.wins}</span>
       <span class="chip">Races ${s.stats.races}</span>
@@ -3214,7 +3218,24 @@ export class Game {
     this.save.stats.races++;
     if (pos === 1) this.save.stats.wins++;
     this.save.stats.topSpeed = Math.max(this.save.stats.topSpeed, Math.round(this.stTopSpeed));
-    const notes: string[] = [];
+    // Race rewards: coins, XP & championship points (anti-duplicate via resultsDone + first-clear scaling)
+    const PTS_TABLE = [25, 18, 15, 12, 10, 8];
+    const COIN_TABLE = [450, 320, 240, 180, 150, 120];
+    const XP_TABLE = [300, 220, 170, 130, 110, 90];
+    const ptsEarned = PTS_TABLE[clamp(pos - 1, 0, 5)];
+    const cleanBonus = p.damage < 0.5 ? 100 : 0;
+    const driftBonus = Math.min(200, Math.floor(this.stDriftScore / 20));
+    const coinsBase = COIN_TABLE[clamp(pos - 1, 0, 5)];
+    const coinsEarned = Math.round((wasComplete ? coinsBase * 0.5 : coinsBase) + cleanBonus + driftBonus);
+    const xpEarned = Math.round(wasComplete ? XP_TABLE[clamp(pos - 1, 0, 5)] * 0.4 : XP_TABLE[clamp(pos - 1, 0, 5)]);
+    this.save.coins += coinsEarned;
+    this.save.xp += xpEarned;
+    this.save.champPoints += ptsEarned;
+    const avgLap = p.finishTime && cfg.laps > 0 ? p.finishTime / cfg.laps : null;
+    const notes: string[] = [
+      `Rewards: +${coinsEarned}c${cleanBonus ? ' (incl. +100 clean)' : ''}${driftBonus ? ` (+${driftBonus} drift)` : ''} · +${xpEarned} XP · +${ptsEarned} PTS`,
+      `Best Lap: ${fmtTime(p.bestLap)} · Avg Lap: ${fmtTime(avgLap)} · Championship: ${this.save.champPoints} PTS`,
+    ];
     if (!wasComplete && cfg.n === this.save.unlockedLevel && cfg.n < 10) {
       this.save.unlockedLevel = cfg.n + 1;
       notes.push(`Level ${cfg.n + 1} unlocked — ${levelConfig(cfg.n + 1).name}.`);
