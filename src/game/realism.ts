@@ -592,6 +592,88 @@ export function buildTrackLife(
     addGrandstand(Math.floor(pts.length * 0.14), 1, 18);
   }
 
+  // Overhead Start/Finish Steel Gantry Arch with illuminated starting lights & pit-lane timing banner
+  {
+    const p0 = pts[0];
+    const gArch = new THREE.Group();
+    gArch.position.set(p0.x, p0.y, p0.z);
+    gArch.rotation.y = heading[0];
+    const span = halfWidth * 2 + 5.2;
+    const hG = 7.4;
+    const pierGeo = new THREE.BoxGeometry(0.65, hG, 1.1);
+    for (const sx of [-span / 2, span / 2]) {
+      const pier = new THREE.Mesh(pierGeo, steelMat);
+      pier.position.set(sx, hG * 0.5, 0);
+      pier.castShadow = true;
+      gArch.add(pier);
+    }
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(span + 1.0, 1.15, 1.25), steelMat);
+    beam.position.set(0, hG, 0);
+    beam.castShadow = true;
+    gArch.add(beam);
+    // Illuminated motorsport banner facing approaching drivers
+    const bCv = document.createElement('canvas'); bCv.width = 512; bCv.height = 96;
+    const bc = bCv.getContext('2d')!;
+    bc.fillStyle = '#0c1119'; bc.fillRect(0, 0, 512, 96);
+    // Subtle checkered edges
+    for (let cy = 0; cy < 6; cy++) for (let cx = 0; cx < 4; cx++) {
+      bc.fillStyle = (cx + cy) % 2 === 0 ? '#f1f5f9' : '#111827';
+      bc.fillRect(cx * 16, cy * 16, 16, 16);
+      bc.fillRect(512 - 64 + cx * 16, cy * 16, 16, 16);
+    }
+    bc.fillStyle = '#ff6a26'; bc.fillRect(64, 0, 384, 6); bc.fillRect(64, 90, 384, 6);
+    bc.font = '700 48px Rajdhani, sans-serif'; bc.textAlign = 'center'; bc.fillStyle = '#ffffff';
+    bc.fillText('APEX GP', 256, 63);
+    const bTex = new THREE.CanvasTexture(bCv); bTex.colorSpace = THREE.SRGBColorSpace;
+    const bannerMat = new THREE.MeshStandardMaterial({ map: bTex, emissive: 0xffffff, emissiveMap: bTex, emissiveIntensity: envId === 'city' ? 0.9 : 0.35, roughness: 0.5 });
+    const banner = new THREE.Mesh(new THREE.PlaneGeometry(span - 0.8, 1.65), bannerMat);
+    banner.position.set(0, hG, -0.66);
+    banner.rotation.y = Math.PI;
+    gArch.add(banner);
+    const bannerBack = banner.clone();
+    bannerBack.position.z = 0.66; bannerBack.rotation.y = 0;
+    gArch.add(bannerBack);
+    // 5 overhead starting light pods
+    const podMat = new THREE.MeshStandardMaterial({ color: 0x11151d, roughness: 0.6 });
+    const lensMat = new THREE.MeshBasicMaterial({ color: 0xff2b2b });
+    for (let li = -2; li <= 2; li++) {
+      const pod = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.55, 0.25), podMat);
+      pod.position.set(li * 1.15, hG - 0.85, -0.58);
+      gArch.add(pod);
+      const lens = new THREE.Mesh(new THREE.CircleGeometry(0.14, 10), lensMat);
+      lens.position.set(li * 1.15, hG - 0.85, -0.72);
+      lens.rotation.y = Math.PI;
+      gArch.add(lens);
+    }
+    group.add(gArch);
+  }
+
+  // Trackside Floodlight Towers (dramatic night/dusk motorsport rim light posts — zero extra shadow cost!)
+  {
+    const towerIdxs = [Math.floor(pts.length * 0.03), Math.floor(pts.length * 0.11), Math.floor(pts.length * 0.26), Math.floor(pts.length * 0.44), Math.floor(pts.length * 0.68), Math.floor(pts.length * 0.88)];
+    const mastGeo = new THREE.CylinderGeometry(0.14, 0.24, 13.5, 6);
+    const headMat = new THREE.MeshStandardMaterial({ color: 0x1e242c, roughness: 0.5, metalness: 0.6 });
+    const floodMat = new THREE.MeshBasicMaterial({ color: envId === 'city' ? 0xdbeeff : 0xfff3d8 });
+    for (let k = 0; k < towerIdxs.length; k++) {
+      const idx = towerIdxs[k] % pts.length;
+      const side = k % 2 === 0 ? 1 : -1;
+      const p = pts[idx], nv = nor[idx];
+      const tx = p.x + nv.x * side * (halfWidth + 10.5);
+      const tz = p.z + nv.z * side * (halfWidth + 10.5);
+      const ty = groundHeightAt(tx, tz);
+      const tw = new THREE.Group();
+      tw.position.set(tx, ty - 0.1, tz);
+      tw.rotation.y = heading[idx] + (side > 0 ? -Math.PI / 2 : Math.PI / 2);
+      const mast = new THREE.Mesh(mastGeo, steelMat);
+      mast.position.y = 6.75; tw.add(mast);
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.85, 0.35), headMat);
+      bar.position.set(0, 13.4, 0.3); bar.rotation.x = 0.28; tw.add(bar);
+      const glow = new THREE.Mesh(new THREE.PlaneGeometry(2.8, 0.56), floodMat);
+      glow.position.set(0, 13.32, 0.52); glow.rotation.x = 0.28; tw.add(glow);
+      group.add(tw);
+    }
+  }
+
   // Pit crew & marshals near start line & corners
   const marshalMat = new THREE.MeshStandardMaterial({ color: 0xe6f020, roughness: 0.75 });
   const vestPts: number[] = [0, 35, 95, 180, 300, 460, 620, 760];

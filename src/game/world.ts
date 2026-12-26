@@ -590,13 +590,17 @@ function buildTrackData(env: EnvDef, scene: THREE.Scene): TrackData {
     const roadTex = canvasTex(512, 512, (c, w, h) => {
       c.fillStyle = baseC; c.fillRect(0, 0, w, h);
       noiseOver(c, w, h, 5200, rnd, 0.055);
-      // subtle tyre-polished dark lanes
-      c.fillStyle = 'rgba(0,0,0,0.09)';
-      c.fillRect(w * 0.18, 0, w * 0.16, h); c.fillRect(w * 0.66, 0, w * 0.16, h);
-      // edge lines
+      // subtle tyre-polished dark racing-line grooves + asphalt wear patches
+      c.fillStyle = 'rgba(0,0,0,0.14)';
+      c.fillRect(w * 0.16, 0, w * 0.18, h); c.fillRect(w * 0.66, 0, w * 0.18, h);
+      c.fillStyle = 'rgba(0,0,0,0.06)';
+      for (let i = 0; i < 6; i++) {
+        c.fillRect(rnd() * w * 0.85, rnd() * h, 26 + rnd() * 54, 4 + rnd() * 14);
+      }
+      // crisp shoulder edge lines + inner rumble border
       c.fillStyle = env.id === 'city' ? '#d7dde6' : '#e8e4da';
-      c.fillRect(14, 0, 7, h); c.fillRect(w - 21, 0, 7, h);
-      // centre dashed line
+      c.fillRect(14, 0, 8, h); c.fillRect(w - 22, 0, 8, h);
+      // subtle centre dashed line
       c.fillStyle = env.id === 'desert' ? '#f2c14e' : '#e8ecf2';
       c.fillRect(w / 2 - 4, 8, 8, h * 0.34);
     });
