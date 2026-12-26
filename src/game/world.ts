@@ -25,32 +25,32 @@ export interface CarSpec {
 
 export const CARS: Record<CarId, CarSpec> = {
   sports: {
-    id: 'sports', name: 'Falcon GT · Sports', desc: 'Balanced mid-engine coupe. Forgiving grip, strong all-round pace. A great place to start.',
-    defaultColor: 0xb30f1d, maxSpeed: 58, accel: 18.5, brake: 36, grip: 9.5, turnRate: 1.55,
+    id: 'sports', name: 'Apex M4 Comp · Coupe', desc: 'Twin-turbo track coupe. Balanced grip, sharp turn-in, strong all-round pace.',
+    defaultColor: 0xb30f1d, maxSpeed: 60, accel: 19.5, brake: 38, grip: 9.8, turnRate: 1.58,
     driftGripMul: 0.34, offroadDrag: 1.0, offroadTop: 20, unlockLevel: 0,
-    statSpeed: 72, statAccel: 68, statHandling: 84, statDrift: 55,
-    wheelbase: 2.9, frontZ: 1.48, rearZ: -1.48, trackX: 0.89, wheelFr: 0.34, wheelFw: 0.32, wheelRr: 0.36, wheelRw: 0.35,
+    statSpeed: 78, statAccel: 76, statHandling: 86, statDrift: 62,
+    wheelbase: 2.86, frontZ: 1.43, rearZ: -1.43, trackX: 0.89, wheelFr: 0.34, wheelFw: 0.32, wheelRr: 0.36, wheelRw: 0.35,
   },
   muscle: {
-    id: 'muscle', name: 'Outlaw 440 · Muscle', desc: 'Big-block brute. Fierce acceleration and long straights, but tail-happy in slow corners.',
-    defaultColor: 0x1446a0, maxSpeed: 63, accel: 22, brake: 30, grip: 7.6, turnRate: 1.35,
-    driftGripMul: 0.26, offroadDrag: 1.1, offroadTop: 19, unlockLevel: 2,
-    statSpeed: 82, statAccel: 90, statHandling: 62, statDrift: 88,
-    wheelbase: 3.15, frontZ: 1.62, rearZ: -1.62, trackX: 0.95, wheelFr: 0.35, wheelFw: 0.34, wheelRr: 0.39, wheelRw: 0.42,
+    id: 'muscle', name: 'Classic M3 E36 · Street', desc: 'Lightweight 90s inline-6 icon. Playful balance and rewarding drifts through corners.',
+    defaultColor: 0x1446a0, maxSpeed: 57, accel: 18.8, brake: 34, grip: 8.4, turnRate: 1.48,
+    driftGripMul: 0.28, offroadDrag: 1.05, offroadTop: 19, unlockLevel: 2,
+    statSpeed: 74, statAccel: 72, statHandling: 78, statDrift: 88,
+    wheelbase: 2.7, frontZ: 1.38, rearZ: -1.32, trackX: 0.86, wheelFr: 0.33, wheelFw: 0.31, wheelRr: 0.34, wheelRw: 0.33,
   },
   truck: {
-    id: 'truck', name: 'TrailBoss · Off-Road', desc: 'Raised pickup on knobbly tyres. Shrugs off dirt and rocks, carries speed where others bog down.',
-    defaultColor: 0x5c6670, maxSpeed: 49, accel: 16, brake: 30, grip: 8.4, turnRate: 1.25,
-    driftGripMul: 0.5, offroadDrag: 0.32, offroadTop: 32, unlockLevel: 4,
-    statSpeed: 55, statAccel: 52, statHandling: 70, statDrift: 30,
-    wheelbase: 3.4, frontZ: 1.72, rearZ: -1.72, trackX: 1.05, wheelFr: 0.48, wheelFw: 0.42, wheelRr: 0.48, wheelRw: 0.42,
+    id: 'truck', name: 'Apex i4 M50 · AWD', desc: 'Dual-motor all-wheel-drive tourer. Huge instant torque and rock-solid off-road stability.',
+    defaultColor: 0x5c6670, maxSpeed: 62, accel: 22.5, brake: 36, grip: 9.6, turnRate: 1.4,
+    driftGripMul: 0.44, offroadDrag: 0.48, offroadTop: 28, unlockLevel: 4,
+    statSpeed: 80, statAccel: 90, statHandling: 76, statDrift: 45,
+    wheelbase: 2.85, frontZ: 1.44, rearZ: -1.41, trackX: 0.9, wheelFr: 0.35, wheelFw: 0.33, wheelRr: 0.36, wheelRw: 0.35,
   },
   formula: {
-    id: 'formula', name: 'Vortex F1 · Formula', desc: 'Open-wheel downforce machine. Enormous grip and braking — the fastest car here by a margin.',
+    id: 'formula', name: 'Apex M4 GT3 EVO · Race', desc: 'Full-aero GT3 endurance racer. Enormous downforce, braking, and lap-time pace.',
     defaultColor: 0xe8e9eb, maxSpeed: 71, accel: 27, brake: 50, grip: 12.5, turnRate: 1.9,
     driftGripMul: 0.42, offroadDrag: 1.5, offroadTop: 14, unlockLevel: 6,
-    statSpeed: 98, statAccel: 96, statHandling: 98, statDrift: 40,
-    wheelbase: 3.25, frontZ: 1.66, rearZ: -1.58, trackX: 0.93, wheelFr: 0.34, wheelFw: 0.44, wheelRr: 0.44, wheelRw: 0.52,
+    statSpeed: 98, statAccel: 96, statHandling: 98, statDrift: 48,
+    wheelbase: 2.92, frontZ: 1.48, rearZ: -1.44, trackX: 0.94, wheelFr: 0.35, wheelFw: 0.38, wheelRr: 0.36, wheelRw: 0.42,
   },
 };
 export const CAR_ORDER: CarId[] = ['sports', 'muscle', 'truck', 'formula'];
@@ -2076,8 +2076,202 @@ export function buildCar(spec: CarSpec, color: number, simple = false, opts?: { 
   return { group, body, wheelSteer, wheelSpin, wheelWorld, exhaustLocal, hoodLocal, tailMat, paintMat: paint, radius: 1.15, contactShadow, exhaustFlames, hoodFlames };
 }
 
-/** Loaded Khronos CarConcept template (CC-BY-4.0). Null until preload succeeds. */
+/** Loaded real GLB car templates keyed by CarId (keeping CarId keys so old saves stay valid). */
+export const realCarTemplates: Partial<Record<CarId, THREE.Object3D>> = {};
+export const CAR_GLB_PATHS: Record<CarId, string> = {
+  sports: '/assets/models/cars/bmw_m4_comp.glb',
+  muscle: '/assets/models/cars/bmw_m3_e36.glb',
+  truck: '/assets/models/cars/bmw_i4_m50.glb',
+  formula: '/assets/models/cars/bmw_m4_gt3.glb',
+};
 export const realCarTemplate: { scene: THREE.Object3D | null } = { scene: null };
+
+/**
+ * Normalizes any Sketchfab Y-up GLB car into Apex GP car space (front +Z, up +Y, ground at y=0, length ~4.6 m).
+ * Enhances clearcoat paint, glass, headlights/taillights, and binds separable 3DWheel pivots when present.
+ */
+export function buildGlbCar(carId: CarId, color: number, wheelStyle = 0, rimColor = 0xffffff): CarVisual | null {
+  const tpl = realCarTemplates[carId];
+  if (!tpl) return null;
+  const clone = tpl.clone(true);
+  const bbox = new THREE.Box3().setFromObject(clone);
+  const size = new THREE.Vector3(); bbox.getSize(size);
+  const center = new THREE.Vector3(); bbox.getCenter(center);
+
+  // Detect longest horizontal axis (car length) so car always faces +Z
+  const horizX = size.x > size.z;
+  const maxLen = Math.max(size.x, size.z, 0.001);
+  const S = 4.6 / maxLen;
+
+  const group = new THREE.Group();
+  const body = new THREE.Group();
+  group.add(body);
+  const norm = new THREE.Group();
+  norm.scale.setScalar(S);
+  if (horizX) norm.rotation.y = Math.PI / 2;
+  // Center horizontally and pin exact tyre bottom to y = 0 (no floating, no sinking!)
+  clone.position.set(-center.x, -bbox.min.y, -center.z);
+  norm.add(clone);
+  body.add(norm);
+
+  let paintMat: THREE.MeshPhysicalMaterial | null = null;
+  let tailMat: THREE.MeshStandardMaterial | null = null;
+  let headlightMat: THREE.MeshStandardMaterial | null = null;
+  let signalMat: THREE.MeshStandardMaterial | null = null;
+  let brakeDiscMat: THREE.MeshStandardMaterial | null = null;
+
+  clone.traverse(o => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    m.castShadow = true;
+    m.receiveShadow = true;
+    const mats = Array.isArray(m.material) ? m.material : [m.material];
+    const mapped = mats.map(mt => {
+      const n = ((mt as THREE.MeshStandardMaterial).name || '').toLowerCase();
+      if (/paint|car_body|body1|main_body/.test(n) && !/black|plastic|carbon|grill|glass|light|interior|wheel|arch/.test(n)) {
+        if (!paintMat) {
+          const base = mt as THREE.MeshStandardMaterial;
+          paintMat = new THREE.MeshPhysicalMaterial({
+            color: new THREE.Color(color),
+            map: base.map ?? null,
+            normalMap: base.normalMap ?? null,
+            roughnessMap: getPaintRoughTexture(),
+            metalness: 0.62,
+            roughness: 0.22,
+            clearcoat: 1.0,
+            clearcoatRoughness: 0.05,
+            envMapIntensity: 1.45,
+          });
+        }
+        return paintMat;
+      }
+      if (/glass|window/.test(n) && !/black_opaque/.test(n)) {
+        const gm = (mt as THREE.MeshStandardMaterial).clone();
+        gm.roughness = 0.04;
+        gm.envMapIntensity = 1.5;
+        return gm;
+      }
+      if (/brake.*light|taillight|break_light/.test(n)) {
+        if (!tailMat) {
+          tailMat = (mt as THREE.MeshStandardMaterial).clone();
+          tailMat.emissive = new THREE.Color(0xff1818);
+          tailMat.emissiveIntensity = 1.2;
+        }
+        return tailMat;
+      }
+      if (/headlight|light_emiss|lights1/.test(n)) {
+        if (!headlightMat) {
+          headlightMat = (mt as THREE.MeshStandardMaterial).clone();
+          headlightMat.emissive = new THREE.Color(0xeef5ff);
+          headlightMat.emissiveIntensity = 0.5;
+        }
+        return headlightMat;
+      }
+      if (/rotor|disk|disc/.test(n)) {
+        if (!brakeDiscMat) {
+          brakeDiscMat = (mt as THREE.MeshStandardMaterial).clone();
+          brakeDiscMat.emissive = new THREE.Color(0xff420a);
+          brakeDiscMat.emissiveIntensity = 0.0;
+          brakeDiscMat.metalness = 0.9;
+          brakeDiscMat.roughness = 0.28;
+        }
+        return brakeDiscMat;
+      }
+      if (/rim/.test(n) && rimColor !== 0xffffff) {
+        const rc = (mt as THREE.MeshStandardMaterial).clone();
+        rc.color = new THREE.Color(rimColor);
+        rc.metalness = 0.88;
+        rc.roughness = wheelStyle === 1 ? 0.5 : 0.22;
+        return rc;
+      }
+      return mt;
+    });
+    m.material = Array.isArray(m.material) ? mapped : mapped[0];
+  });
+
+  if (!paintMat) {
+    paintMat = new THREE.MeshPhysicalMaterial({ color, metalness: 0.65, roughness: 0.22, clearcoat: 1.0, clearcoatRoughness: 0.05 });
+  }
+  if (!tailMat) {
+    tailMat = new THREE.MeshStandardMaterial({ color: 0x330000, emissive: 0xff1818, emissiveIntensity: 1.2 });
+  }
+
+  // Bind separable wheel pivots when present (e.g. M4 Competition & M4 GT3 EVO)
+  group.updateMatrixWorld(true);
+  const wheelSteer: THREE.Group[] = [];
+  const wheelSpin: THREE.Group[] = [];
+  const wheelWorld: THREE.Vector3[] = [];
+  const wDefs = [
+    { re: /3DWheel.*Front.*L$/i, front: true },
+    { re: /3DWheel.*Front.*R$/i, front: true },
+    { re: /3DWheel.*Rear.*L$/i, front: false },
+    { re: /3DWheel.*Rear.*R$/i, front: false },
+  ];
+  for (const wd of wDefs) {
+    let found: THREE.Object3D | null = null;
+    clone.traverse(o => { if (!found && wd.re.test(o.name)) found = o; });
+    if (!found) continue;
+    const wb = new THREE.Box3().setFromObject(found);
+    const wc = new THREE.Vector3(); wb.getCenter(wc);
+    const local = group.worldToLocal(wc.clone());
+    const knuckle = new THREE.Group();
+    knuckle.rotation.order = 'YXZ';
+    knuckle.position.copy(local);
+    knuckle.userData.baseY = local.y;
+    knuckle.userData.heroWheel = true;
+    knuckle.userData.isFrontSteer = wd.front;
+    group.add(knuckle);
+    group.updateMatrixWorld(true);
+    const spin = new THREE.Group();
+    knuckle.add(spin);
+    group.updateMatrixWorld(true);
+    spin.attach(found);
+    wheelSpin.push(spin);
+    wheelSteer.push(knuckle);
+    wheelWorld.push(new THREE.Vector3(local.x, 0.14, local.z));
+  }
+  // Safe default wheel emitter coords when model doesn't expose 4 separable wheel groups
+  if (wheelWorld.length !== 4) {
+    wheelWorld.length = 0;
+    wheelWorld.push(
+      new THREE.Vector3(-0.92, 0.14, 1.4), new THREE.Vector3(0.92, 0.14, 1.4),
+      new THREE.Vector3(-0.92, 0.14, -1.4), new THREE.Vector3(0.92, 0.14, -1.4),
+    );
+  }
+
+  // Ground contact shadow beneath the whole car
+  const contactGeo = new THREE.PlaneGeometry(2.6, 5.1);
+  contactGeo.rotateX(-Math.PI / 2);
+  const contactShadow = new THREE.Mesh(
+    contactGeo,
+    new THREE.MeshBasicMaterial({ map: getBlobTexture(), transparent: true, opacity: 0.62, depthWrite: false }),
+  );
+  contactShadow.position.y = 0.025;
+  contactShadow.renderOrder = 2;
+  group.add(contactShadow);
+
+  const exhaustFlames: THREE.Mesh[] = [];
+  const exCone = makeFlameCone(1.35, 0.18, 'back');
+  exCone.position.set(0, 0.32, -2.28);
+  group.add(exCone); exhaustFlames.push(exCone);
+  const hoodFlames: THREE.Mesh[] = [];
+  for (const ox of [-0.22, 0.22]) {
+    const hc = makeFlameCone(0.75, 0.16, 'up');
+    hc.position.set(ox, 0.92, 1.15);
+    group.add(hc); hoodFlames.push(hc);
+  }
+
+  return {
+    group, body, wheelSteer, wheelSpin, wheelWorld,
+    exhaustLocal: new THREE.Vector3(0, 0.32, -2.28),
+    hoodLocal: new THREE.Vector3(0, 0.9, 1.15),
+    tailMat, paintMat,
+    headlightMat: headlightMat ?? undefined,
+    signalMat: signalMat ?? undefined,
+    brakeDiscMat: brakeDiscMat ?? undefined,
+    radius: 1.18, contactShadow, exhaustFlames, hoodFlames,
+  };
+}
 
 /**
  * Builds the real glTF hero car (CarConcept) as a CarVisual.

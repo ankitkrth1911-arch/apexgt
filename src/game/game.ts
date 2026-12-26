@@ -11,7 +11,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   CARS, CAR_ORDER, PAINTS, ENVS, buildScene, buildCar, disposeScene, setCarPaint,
-  ParticleSystem, clamp, lerp, wrapAngle, mulberry32, buildEnvironmentScene, addFresnelRim, makeRockGeometry, rockMaterial, TyreTracks, flameMatBack, flameMatUp, realTextures, realRockTemplates, buildHeroCar, realCarTemplate, realTreeTemplate, realBushTemplate, realFernTemplate, WHEEL_STYLES,
+  ParticleSystem, clamp, lerp, wrapAngle, mulberry32, buildEnvironmentScene, addFresnelRim, makeRockGeometry, rockMaterial, TyreTracks, flameMatBack, flameMatUp, realTextures, realRockTemplates, buildHeroCar, buildGlbCar, realCarTemplate, realCarTemplates, CAR_GLB_PATHS, realTreeTemplate, realBushTemplate, realFernTemplate, WHEEL_STYLES,
   type CarId, type CarSpec, type EnvId, type SceneContext, type CarVisual, type TrackData,
 } from './world';
 import { AudioEngine } from './audio';
@@ -1098,7 +1098,7 @@ export class Game {
     const rimCol = ov?.rimColor ?? this.save.wheelColor;
     const finish = ov?.finish ?? this.save.cosmetics.finish;
     const hasHero = !!realCarTemplate.scene;
-    const key = `${carId}|${color}|${this.save.wheelStyle}|${rimCol}|${finish}|${hasHero ? 1 : 0}`;
+    const key = `${carId}|${color}|${this.save.wheelStyle}|${rimCol}|${finish}|${realCarTemplates[carId] ? 1 : 0}|${hasHero ? 1 : 0}`;
     const nameEl = this.root.querySelector('#menu-car-name');
     const subEl = this.root.querySelector('#menu-car-sub');
     const sNameEl = this.root.querySelector('#store-car-name');
@@ -1589,13 +1589,13 @@ export class Game {
 
   private async progressiveStartupLoad() {
     const startEnv = levelConfig(this.previewLevel).track;
-    // Load hero car & active map HDRI in parallel
+    // Load selected real GLB car & active map HDRI in parallel
     await Promise.all([
-      this.loadCarAsset(),
+      this.loadCarAsset(this.save.carId),
       this.ensureEnvAssets(startEnv),
     ]);
-    // Hot-swap the player preview car on the menu once the real glTF model finishes decoding
-    if (this.mode === 'menu' && this.player && this.ctx && realCarTemplate.scene) {
+    // Hot-swap the player preview car on the menu once the real GLB model finishes decoding
+    if (this.mode === 'menu' && this.player && this.ctx && (realCarTemplates[this.save.carId] || realCarTemplate.scene)) {
       const prev = this.player;
       const oldGroup = prev.vis.group;
       const newVis = this.makePlayerVisual(prev.spec, this.save.color);
@@ -1607,21 +1607,21 @@ export class Game {
     }
     this.rebuildMenuPreview(true);
     if (this.mode === 'menu' && this.ctx) this.applyWeather();
-    // Stage 5: Background-prefetch remaining HDRIs so weather switching is instant
+    // Stage 5: Background-prefetch remaining cars & HDRIs for instant garage/store/rival variety
+    void Promise.all(CAR_ORDER.filter(id => id !== this.save.carId).map(id => this.loadCarAsset(id)));
     void this.prefetchRemainingHdris();
   }
 
-  private async loadCarAsset() {
-    if (this.carAssetLoaded || realCarTemplate.scene) return;
-    this.carAssetLoaded = true;
+  private async loadCarAsset(carId?: CarId) {
+    const targetId = carId ?? this.save.carId;
+    if (realCarTemplates[targetId]) return;
     try {
       const gl = new GLTFLoader();
       gl.setDRACOLoader(this.getDraco());
-      gl.setKTX2Loader(this.getKtx2());
-      const g = await gl.loadAsync('/assets/models/car-concept/CarConcept.gltf');
-      realCarTemplate.scene = g.scene;
+      const g = await gl.loadAsync(CAR_GLB_PATHS[targetId]);
+      realCarTemplates[targetId] = g.scene;
     } catch {
-      console.warn('[Apex GP] Real car model missing (/assets/models/car-concept/CarConcept.gltf) — procedural Falcon GT used.');
+      console.warn(`[Apex GP] Failed to load car GLB (${CAR_GLB_PATHS[targetId]}) — trying fallback.`);
     }
   }
 
@@ -1771,6 +1771,8 @@ export class Game {
   /* ---------------- racers ---------------- */
 
   private makePlayerVisual(spec: CarSpec, color: number): CarVisual {
+    const glb = buildGlbCar(spec.id, color, this.save.wheelStyle, this.save.wheelColor);
+    if (glb) return glb;
     const hero = buildHeroCar(color, this.save.wheelStyle, this.save.wheelColor);
     if (hero) return hero;
     return buildCar(spec, color, false, { wheelStyle: this.save.wheelStyle, rimColor: this.save.wheelColor });
@@ -1778,7 +1780,10 @@ export class Game {
 
   private makeRacer(name: string, isPlayer: boolean, spec: CarSpec, color: number, css: string, style: DriverStyle | 'player', scene: THREE.Scene): Racer {
     const RIM_TINTS = [0xffffff, 0x8a8f96, 0x3d4046, 0xd8a94e];
-    const vis = buildHeroCar(color, isPlayer ? this.save.wheelStyle : Math.floor(Math.random() * 4), isPlayer ? this.save.wheelColor : RIM_TINTS[Math.floor(Math.random() * 4)])
+    const ws = isPlayer ? this.save.wheelStyle : Math.floor(Math.random() * 4);
+    const wc = isPlayer ? this.save.wheelColor : RIM_TINTS[Math.floor(Math.random() * 4)];
+    const vis = buildGlbCar(spec.id, color, ws, wc)
+      ?? buildHeroCar(color, ws, wc)
       ?? (isPlayer ? this.makePlayerVisual(spec, color) : buildCar(spec, color));
     scene.add(vis.group);
     const g = vis.group;
@@ -2111,7 +2116,9 @@ export class Game {
     for (let i = 0; i < cfg.traffic; i++) {
       const type = types[i % types.length];
       const spec = CARS[type];
-      const vis = buildHeroCar(palette[i % palette.length], i % 4, 0x8a8f96) ?? buildCar(spec, palette[i % palette.length], true);
+      const vis = buildGlbCar(spec.id, palette[i % palette.length], i % 4, 0x8a8f96)
+        ?? buildHeroCar(palette[i % palette.length], i % 4, 0x8a8f96)
+        ?? buildCar(spec, palette[i % palette.length], true);
       vis.group.rotation.order = 'YXZ';
       ctx.scene.add(vis.group);
       const idxF = 90 + ((i + rnd() * 0.6) / Math.max(1, cfg.traffic)) * (td.count - 180);

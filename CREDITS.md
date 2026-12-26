@@ -42,3 +42,22 @@ Scanned rock/plant models (1K texture sets) and 1K HDRI skies, downloaded from h
 ## Engine
 
 - Three.js (MIT License), Vite, TypeScript.
+
+## User-provided models from `glb.zip` (local review — check individual Sketchfab licenses before public/commercial use)
+
+### Cars (`public/assets/models/cars/`, compressed with Draco + 512px WebP; originals backed up outside repo)
+- **2025 BMW M4 Competition** (`bmw_m4_comp.glb`) — by Ddiaz Design (https://sketchfab.com/ddiaz-design)
+- **2025 BMW M4 GT3 EVO G82** (`bmw_m4_gt3.glb`) — by Ddiaz Design (https://sketchfab.com/ddiaz-design)
+- **1999 BMW M3 E36 Coupe** (`bmw_m3_e36.glb`) — by Ddiaz Design (https://sketchfab.com/ddiaz-design)
+- **2021 BMW i4 M50 xDrive G26** (`bmw_i4_m50.glb`) — by Ddiaz Design (https://sketchfab.com/ddiaz-design)
+- **2015 BMW 3.0 CSL Hommage R Concept** (`bmw_csl_hommage.glb`, compressed backup in folder) — by Ddiaz Design (https://sketchfab.com/ddiaz-design)
+
+### Tracks (`public/assets/models/tracks/`, compressed with Draco + 512px WebP; originals backed up outside repo)
+- **Asphalt 5 — New York** (`new_york.glb`) — uploaded by amogusstrikesback2 (https://sketchfab.com/amogusstrikesback2)
+- **Asphalt 3D — Madrid** (`madrid.glb`) — uploaded by amogusstrikesback2 (https://sketchfab.com/amogusstrikesback2)
+- **Asphalt 3D — Los Angeles** (`los_angeles.glb`) — uploaded by amogusstrikesback2 (https://sketchfab.com/amogusstrikesback2)
+
+### Excluded from shipping (originals kept in local backup)
+- `abandoned_horror_city___night_street_for_game.glb` (175.72 MB, 761k tris — horror diorama, not a racing track)
+- `asphalt_xtreme_-_alps.glb` (58.33 MB, 401k tris — pending decimation/collision pass)
+- `2017_ac_schnitzer_bmw_i8_acs8.glb`, `2025_toyota_gr_supra_adro_widebody_kit.glb`, `2025_veilside_tomos_toyota_gr_supra_vfs90r.glb`, `94_toyota_supra.glb` (200k–400k tris each; pending simplification pass for integrated Radeon GPU)
