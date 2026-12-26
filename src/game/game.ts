@@ -177,6 +177,8 @@ interface SaveData {
   quality: Quality;
   weather: WeatherId;
   speedUnit: 'kmh' | 'mph';
+  camShake: 'normal' | 'reduced' | 'off';
+  steerSens: number;
   coins: number; xp: number; champPoints: number;
   ownedParts: Record<string, number>; build: Record<string, number>;
   ownedCars: CarId[]; ownedCosmetics: string[]; cosmetics: CosmeticsSave;
@@ -187,7 +189,7 @@ const SAVE_KEY = 'apex-gp-save-v1';
 function defaultSave(): SaveData {
   return {
     version: 1, unlockedLevel: 1, completed: {}, achievements: [], carId: 'sports', color: PAINTS[0].color,
-    level: 1, muted: false, quality: 'high', weather: 'auto', speedUnit: 'kmh', coins: 600, xp: 0, champPoints: 0, ownedParts: {}, build: {},
+    level: 1, muted: false, quality: 'high', weather: 'auto', speedUnit: 'kmh', camShake: 'normal', steerSens: 1.0, coins: 600, xp: 0, champPoints: 0, ownedParts: {}, build: {},
     ownedCars: ['sports'], ownedCosmetics: [], cosmetics: { ...DEFAULT_COSMETICS },
     wheelStyle: 0, wheelColor: 0xffffff, claimedTasks: [], tutorialDone: false,
     stats: { wins: 0, races: 0, topSpeed: 0, maxDrift: 0, driftScore: 0, jumps: 0, cleanLaps: 0 },
@@ -206,8 +208,10 @@ function loadSave(): SaveData {
     const ownedCars = Array.from(new Set([...defaultOwnedCars, ...(Array.isArray(parsed.ownedCars) ? parsed.ownedCars : [])])) as CarId[];
     if (!ownedCars.includes('sports')) ownedCars.unshift('sports');
     const speedUnit: 'kmh' | 'mph' = parsed.speedUnit === 'mph' ? 'mph' : 'kmh';
+    const camShake: 'normal' | 'reduced' | 'off' = parsed.camShake === 'reduced' || parsed.camShake === 'off' ? parsed.camShake : 'normal';
+    const steerSens = typeof parsed.steerSens === 'number' && Number.isFinite(parsed.steerSens) ? clamp(parsed.steerSens, 0.6, 1.4) : 1.0;
     return {
-      ...d, ...parsed, quality, weather, speedUnit,
+      ...d, ...parsed, quality, weather, speedUnit, camShake, steerSens,
       completed: parsed.completed ?? {}, achievements: parsed.achievements ?? [],
       coins: typeof parsed.coins === 'number' && Number.isFinite(parsed.coins) ? Math.max(0, Math.floor(parsed.coins)) : 600,
       xp: typeof parsed.xp === 'number' && Number.isFinite(parsed.xp) ? Math.max(0, Math.floor(parsed.xp)) : 0,
@@ -531,6 +535,8 @@ export class Game {
           <div class="btn-col">
             <button class="menu-btn" id="btn-quality" style="width:100%">Graphics <span class="k" id="quality-label">High</span></button>
             <button class="menu-btn" id="btn-weather" style="width:100%">Weather <span class="k" id="weather-label">Auto</span></button>
+            <button class="menu-btn" id="btn-shake" style="width:100%">Camera Shake <span class="k" id="shake-label">Normal</span></button>
+            <button class="menu-btn" id="btn-steer" style="width:100%">Steering Sens <span class="k" id="steer-label">Normal</span></button>
             <button class="menu-btn" id="btn-help" style="width:100%">How to Play <span class="k">CONTROLS</span></button>
             <button class="menu-btn" id="btn-reset-save" style="width:100%;border-color:rgba(255,90,90,.35);color:#ffb3b3">Reset Save <span class="k">ERASE</span></button>
           </div>
@@ -741,6 +747,19 @@ export class Game {
     click('btn-weather-pause', () => this.cycleWeather());
     click('btn-quality', () => this.cycleQuality());
     click('btn-quality-pause', () => this.cycleQuality());
+    click('btn-shake', () => {
+      const ord: ('normal' | 'reduced' | 'off')[] = ['normal', 'reduced', 'off'];
+      this.save.camShake = ord[(ord.indexOf(this.save.camShake) + 1) % ord.length];
+      this.saveNow();
+      const sl = this.root.querySelector('#shake-label');
+      if (sl) sl.textContent = this.save.camShake[0].toUpperCase() + this.save.camShake.slice(1);
+    });
+    click('btn-steer', () => {
+      this.save.steerSens = this.save.steerSens < 0.85 ? 1.0 : this.save.steerSens < 1.15 ? 1.25 : 0.75;
+      this.saveNow();
+      const st = this.root.querySelector('#steer-label');
+      if (st) st.textContent = this.save.steerSens < 0.85 ? 'Low' : this.save.steerSens > 1.15 ? 'High' : 'Normal';
+    });
     click('btn-sound', () => this.toggleMute());
     click('btn-cam', () => this.cycleCamera());
     click('hud-unit', () => {
@@ -908,8 +927,8 @@ export class Game {
   }
 
   private cycleCamera() {
-    this.cameraMode = (this.cameraMode + 1) % 4;
-    const names = ['Chase Camera', 'Far Chase Camera', 'Hood Camera', 'Cockpit Camera'];
+    this.cameraMode = (this.cameraMode + 1) % 5;
+    const names = ['Chase Camera', 'Far Chase Camera', 'Hood Camera', 'Cockpit Camera', 'Cinematic Camera'];
     this.showMessage(names[this.cameraMode], '', 1.1);
     this.camInit = false;
   }
@@ -959,6 +978,13 @@ export class Game {
       this.keys.clear();
       this.touch = { left: false, right: false, gas: false, brake: false, hb: false, nitro: false };
       if (this.mode === 'race' && this.screen === 'none') this.pauseRace();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        this.keys.clear();
+        this.touch = { left: false, right: false, gas: false, brake: false, hb: false, nitro: false };
+        if (this.mode === 'race' && this.screen === 'none') this.pauseRace();
+      }
     });
   }
 
@@ -3269,7 +3295,18 @@ export class Game {
     const p = this.player; if (!p) return;
     const sin = Math.sin(p.yaw), cos = Math.cos(p.yaw);
     const speedAbs = Math.abs(p.vf);
-    if (this.cameraMode === 3) {
+    if (this.cameraMode === 4) {
+      // Smooth sweeping low-angle cinematic tracking shot around the moving car
+      const ang = p.yaw + Math.sin(this.timeNow * 0.00045) * 0.85 + 0.55;
+      const dist = 7.4;
+      this.t1.set(p.pos.x - Math.sin(ang) * dist, (p.visY ?? p.groundY) + 1.85, p.pos.z - Math.cos(ang) * dist);
+      this.t1.y = Math.max(this.t1.y, p.groundY + 0.9);
+      const k = this.camInit ? 1 - Math.exp(-4.2 * Math.max(dt, 0.001)) : 1;
+      this.camPos.lerp(this.t1, k);
+      this.camInit = true;
+      this.camera.position.copy(this.camPos);
+      this.camera.lookAt(p.pos.x, p.visY + 0.95, p.pos.z);
+    } else if (this.cameraMode === 3) {
       // Cockpit camera inside the hero cabin facing the animated steering wheel & road ahead
       this.localToWorld(p, 0.34, 1.06, -0.05, this.t1);
       const shake = this.computeShake(speedAbs, p).multiplyScalar(0.45);
@@ -3306,7 +3343,8 @@ export class Game {
     let amp = 0;
     if (speedAbs > 34) amp += (speedAbs - 34) / 40 * 0.055;
     if (!p.onRoad && speedAbs > 5) amp += 0.06 * clamp(speedAbs / 20, 0, 1.6);
-    amp += this.shakeKick * 0.22;
+    const shakeMul = this.save.camShake === 'off' ? 0 : this.save.camShake === 'reduced' ? 0.4 : 1.0;
+    amp = (amp + this.shakeKick * 0.22) * shakeMul;
     if (amp <= 0.0005) { this.t4.set(0, 0, 0); return this.t4; }
     const s = this.t4;
     s.set(
