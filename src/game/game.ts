@@ -907,12 +907,15 @@ export class Game {
     }
     const ctx = this.ctx;
     if (ctx) {
-      // Cap shadow map at 2048 on integrated Radeon (avoids 4096 allocation freeze!)
+      // Cap shadow map at 2048 on integrated Radeon and defer resize one frame so it never overlaps DPR resize!
       const sh = (q === 'low' || q === 'medium') ? 1024 : 2048;
       if (ctx.sun.shadow.mapSize.x !== sh) {
-        ctx.sun.shadow.mapSize.set(sh, sh);
-        ctx.sun.shadow.map?.dispose();
-        ctx.sun.shadow.map = null;
+        requestAnimationFrame(() => {
+          if (this.ctx !== ctx || ctx.sun.shadow.mapSize.x === sh) return;
+          ctx.sun.shadow.mapSize.set(sh, sh);
+          ctx.sun.shadow.map?.dispose();
+          ctx.sun.shadow.map = null;
+        });
       }
       // Keep ground material & scene.environment bound — NEVER swap/null them (prevents 50s shader recompile!)
       for (const m of ctx.aoDecals) m.visible = q !== 'low';
