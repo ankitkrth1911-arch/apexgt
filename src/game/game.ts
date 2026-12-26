@@ -16,6 +16,7 @@ import {
 } from './world';
 import { AudioEngine } from './audio';
 import { WEATHER_ORDER, WEATHER_PRESETS, COLOR_GRADE_PRESETS, applyWeatherToSky, createVolumetricBeamCone, SpeedBlurShader, type WeatherId, type WeatherPreset } from './realism';
+import { STORE_CATEGORIES, COSMETIC_CATALOG, CAR_PRICES, DEFAULT_COSMETICS, type StoreCategory, type CosmeticsSave, type CosmeticItem } from './storeData';
 
 /* ============================== config data ============================== */
 
@@ -177,12 +178,19 @@ interface SaveData {
   quality: Quality;
   weather: WeatherId;
   coins: number; ownedParts: Record<string, number>; build: Record<string, number>;
+  ownedCars: CarId[]; ownedCosmetics: string[]; cosmetics: CosmeticsSave;
   wheelStyle: number; wheelColor: number; claimedTasks: string[]; tutorialDone: boolean;
   stats: { wins: number; races: number; topSpeed: number; maxDrift: number; driftScore: number; jumps: number; cleanLaps: number };
 }
 const SAVE_KEY = 'apex-gp-save-v1';
 function defaultSave(): SaveData {
-  return { version: 1, unlockedLevel: 1, completed: {}, achievements: [], carId: 'sports', color: PAINTS[0].color, level: 1, muted: false, quality: 'high', weather: 'auto', coins: 600, ownedParts: {}, build: {}, wheelStyle: 0, wheelColor: 0xffffff, claimedTasks: [], tutorialDone: false, stats: { wins: 0, races: 0, topSpeed: 0, maxDrift: 0, driftScore: 0, jumps: 0, cleanLaps: 0 } };
+  return {
+    version: 1, unlockedLevel: 1, completed: {}, achievements: [], carId: 'sports', color: PAINTS[0].color,
+    level: 1, muted: false, quality: 'high', weather: 'auto', coins: 600, ownedParts: {}, build: {},
+    ownedCars: ['sports'], ownedCosmetics: [], cosmetics: { ...DEFAULT_COSMETICS },
+    wheelStyle: 0, wheelColor: 0xffffff, claimedTasks: [], tutorialDone: false,
+    stats: { wins: 0, races: 0, topSpeed: 0, maxDrift: 0, driftScore: 0, jumps: 0, cleanLaps: 0 },
+  };
 }
 function loadSave(): SaveData {
   try {
@@ -192,11 +200,18 @@ function loadSave(): SaveData {
     const d = defaultSave();
     const quality: Quality = parsed.quality === 'low' || parsed.quality === 'medium' || parsed.quality === 'high' || parsed.quality === 'ultra' ? parsed.quality : 'high';
     const weather: WeatherId = WEATHER_ORDER.includes(parsed.weather as WeatherId) ? (parsed.weather as WeatherId) : 'auto';
+    const ul = typeof parsed.unlockedLevel === 'number' ? parsed.unlockedLevel : 1;
+    const defaultOwnedCars = CAR_ORDER.filter(id => CARS[id].unlockLevel <= Math.max(0, ul - 1));
+    const ownedCars = Array.from(new Set([...defaultOwnedCars, ...(Array.isArray(parsed.ownedCars) ? parsed.ownedCars : [])])) as CarId[];
+    if (!ownedCars.includes('sports')) ownedCars.unshift('sports');
     return {
       ...d, ...parsed, quality, weather,
       completed: parsed.completed ?? {}, achievements: parsed.achievements ?? [],
-      coins: typeof parsed.coins === 'number' ? parsed.coins : 600,
+      coins: typeof parsed.coins === 'number' && Number.isFinite(parsed.coins) ? Math.max(0, Math.floor(parsed.coins)) : 600,
       ownedParts: parsed.ownedParts ?? {}, build: parsed.build ?? {},
+      ownedCars,
+      ownedCosmetics: Array.isArray(parsed.ownedCosmetics) ? parsed.ownedCosmetics : [],
+      cosmetics: { ...DEFAULT_COSMETICS, ...(parsed.cosmetics ?? {}) },
       wheelStyle: clamp(typeof parsed.wheelStyle === 'number' ? parsed.wheelStyle : 0, 0, 3),
       wheelColor: typeof parsed.wheelColor === 'number' ? parsed.wheelColor : 0xffffff,
       claimedTasks: parsed.claimedTasks ?? [], tutorialDone: !!parsed.tutorialDone,
@@ -317,6 +332,9 @@ export class Game {
   private previewCarKey = '';
   private previewAngle = 0.65;
   private previewReady = false;
+  private storeCategory: StoreCategory = 'cars';
+  private storePreviewOverride: { carId?: CarId; color?: number; rimColor?: number; finish?: 'gloss' | 'matte' | 'metallic' } | null = null;
+  private underglowLight: THREE.PointLight | null = null;
   private cameraMode = 0;
   private headlightMode: 0 | 1 | 2 = 1; // 0 = Off, 1 = Low Beam, 2 = High Beam
   private hazardOn = false;
@@ -524,13 +542,19 @@ export class Game {
 
       <div id="screen-store" class="screen hidden">
         <div class="topbar"><button class="back-btn" data-back>Back</button><h2>Store</h2><span class="chip hot" id="store-coins"></span><button class="back-btn" id="btn-store-builder" style="margin-left:auto">Engine Builder</button></div>
-        <div class="level-scroll">
-          <div style="max-width:1180px;margin:0 auto">
-            <p style="color:#93a7bd;font-size:13px;margin:2px 0 14px">Parts are bought with coins earned from racing — no real money. Tier 3 parts unlock at Level 4, Tier 4 at Level 7.</p>
-            <div id="store-list"></div>
-            <h3 style="font-family:Rajdhani,sans-serif;font-size:24px;letter-spacing:.1em;text-transform:uppercase;margin:26px 0 10px">Tasks</h3>
+        <div class="store-shell">
+          <aside class="store-cats" id="store-cats"></aside>
+          <div class="store-mid">
+            <p style="color:#93a7bd;font-size:12px;margin:0 0 10px">Coins come only from racing — no real money. Click <b>Preview</b> to inspect on your car before buying.</p>
+            <div class="store-grid" id="store-list"></div>
+            <h3 style="font-family:Rajdhani,sans-serif;font-size:20px;letter-spacing:.1em;text-transform:uppercase;margin:20px 0 8px">Tasks (Earn Coins)</h3>
             <div id="tasks-list"></div>
           </div>
+          <aside class="store-preview-pane">
+            <div id="store-car-stage"></div>
+            <div id="store-car-name">Falcon GT</div>
+            <div id="store-car-meta">Live 3D Preview</div>
+          </aside>
         </div>
       </div>
 
@@ -644,6 +668,8 @@ export class Game {
 
   private showScreen(scr: typeof this.screen) {
     this.screen = scr;
+    this.storePreviewOverride = null;
+    this.attachPreviewTo(scr === 'store' ? 'store-car-stage' : 'menu-car-stage');
     if (scr === 'menu') this.renderAllMenuPanels();
     if (scr === 'garage') this.renderGarage();
     if (scr === 'levels') this.renderLevels();
@@ -651,6 +677,20 @@ export class Game {
     if (scr === 'store') this.renderStore();
     if (scr === 'builder') this.renderBuilder();
     this.refreshVisibility();
+  }
+
+  private attachPreviewTo(stageId: 'menu-car-stage' | 'store-car-stage') {
+    if (!this.previewRenderer || !this.previewCam) return;
+    const target = this.root.querySelector(`#${stageId}`) as HTMLElement | null;
+    if (!target) return;
+    const canvas = this.previewRenderer.domElement;
+    if (canvas.parentElement !== target) target.appendChild(canvas);
+    const w = Math.max(200, stageId === 'store-car-stage' ? 286 : 274);
+    const h = Math.max(120, stageId === 'store-car-stage' ? 230 : 155);
+    this.previewRenderer.setSize(w, h);
+    this.previewCam.aspect = w / h;
+    this.previewCam.updateProjectionMatrix();
+    this.rebuildMenuPreview(true);
   }
 
   /* ---------------- UI binding ---------------- */
@@ -872,6 +912,10 @@ export class Game {
         if (e.code === 'KeyC' && this.mode === 'race') this.cycleCamera();
         if (e.code === 'KeyL' && this.mode === 'race') this.cycleHeadlights();
         if (e.code === 'KeyH' && this.mode === 'race') { this.hazardOn = !this.hazardOn; this.showMessage(this.hazardOn ? 'HAZARDS: ON' : 'HAZARDS: OFF', '', 1.0); }
+        if (e.code === 'KeyK' && this.mode === 'race') {
+          this.audio.beep(this.save.cosmetics.horn || 440, 0.22, 0.14, 'sawtooth');
+          this.audio.beep((this.save.cosmetics.horn || 440) * 1.25, 0.22, 0.1, 'triangle');
+        }
         if (e.code === 'KeyR' && this.mode === 'race' && this.raceState === 'running' && !this.paused) this.respawnPlayer();
         if (e.code === 'KeyT' && this.mode === 'race' && this.raceCfg && !this.paused) void this.startRace(this.raceCfg.n);
         if (e.code === 'Enter') {
@@ -1048,15 +1092,22 @@ export class Game {
 
   private rebuildMenuPreview(force = false) {
     if (!this.previewReady || !this.previewTurntable) return;
+    const ov = this.storePreviewOverride;
+    const carId = ov?.carId ?? this.save.carId;
+    const color = ov?.color ?? this.save.color;
+    const rimCol = ov?.rimColor ?? this.save.wheelColor;
+    const finish = ov?.finish ?? this.save.cosmetics.finish;
     const hasHero = !!realCarTemplate.scene;
-    const key = `${this.save.carId}|${this.save.color}|${this.save.wheelStyle}|${this.save.wheelColor}|${hasHero ? 1 : 0}`;
+    const key = `${carId}|${color}|${this.save.wheelStyle}|${rimCol}|${finish}|${hasHero ? 1 : 0}`;
     const nameEl = this.root.querySelector('#menu-car-name');
     const subEl = this.root.querySelector('#menu-car-sub');
-    if (nameEl) nameEl.textContent = CARS[this.save.carId].name;
-    if (subEl) {
-      const pName = PAINTS.find(p => p.color === this.save.color)?.name ?? 'Custom Paint';
-      subEl.textContent = pName;
-    }
+    const sNameEl = this.root.querySelector('#store-car-name');
+    const sMetaEl = this.root.querySelector('#store-car-meta');
+    const pName = PAINTS.find(p => p.color === color)?.name ?? 'Custom Paint';
+    if (nameEl) nameEl.textContent = CARS[carId].name;
+    if (subEl) subEl.textContent = `${pName} · ${finish.toUpperCase()}`;
+    if (sNameEl) sNameEl.textContent = CARS[carId].name;
+    if (sMetaEl) sMetaEl.textContent = `${pName} · ${finish.toUpperCase()}${ov ? ' (Preview)' : ''}`;
     if (!force && key === this.previewCarKey) return;
     this.previewCarKey = key;
     const old = this.previewTurntable.getObjectByName('previewCar');
@@ -1064,10 +1115,14 @@ export class Game {
       this.previewTurntable.remove(old);
       this.disposeObject(old);
     }
-    const vis = this.makePlayerVisual(CARS[this.save.carId], this.save.color);
+    const vis = this.makePlayerVisual(CARS[carId], color);
+    // Apply paint finish visually
+    vis.paintMat.clearcoat = finish === 'matte' ? 0.0 : 1.0;
+    vis.paintMat.clearcoatRoughness = finish === 'matte' ? 0.85 : finish === 'metallic' ? 0.04 : 0.08;
+    vis.paintMat.metalness = finish === 'matte' ? 0.12 : finish === 'metallic' ? 0.82 : 0.55;
+    vis.paintMat.roughness = finish === 'matte' ? 0.68 : finish === 'metallic' ? 0.18 : 0.24;
     vis.group.name = 'previewCar';
     vis.group.position.set(0, 0, 0);
-    // Keep contact shadow crisp directly under the car on the turntable
     vis.contactShadow.position.y = 0.015;
     this.previewTurntable.add(vis.group);
     if (this.previewScene && this.envTexByEnv.mountain) {
@@ -1076,7 +1131,7 @@ export class Game {
   }
 
   private tickMenuPreview(dt: number) {
-    if (!this.previewReady || this.screen !== 'menu' || !this.previewRenderer || !this.previewScene || !this.previewCam || !this.previewTurntable) return;
+    if (!this.previewReady || (this.screen !== 'menu' && this.screen !== 'store') || !this.previewRenderer || !this.previewScene || !this.previewCam || !this.previewTurntable) return;
     this.previewAngle += dt * 0.42;
     this.previewTurntable.rotation.y = this.previewAngle;
     this.previewRenderer.render(this.previewScene, this.previewCam);
@@ -1160,12 +1215,14 @@ export class Game {
       this.toast(`${opt.name} installed`, slot.name);
       this.audio.beep(760, 0.1, 0.08, 'sine');
     } else {
-      if (this.save.coins < opt.price) {
+      if (this.save.coins < opt.price || this.save.coins - opt.price < 0) {
         this.toast('Not enough coins', `Earn coins from races, drifts, jumps and tasks.`);
         this.audio.beep(180, 0.14, 0.09, 'square');
         return;
       }
-      this.save.coins -= opt.price;
+      if (!window.confirm(`Buy ${opt.name} for ${opt.price} coins? (Balance after: ${this.save.coins - opt.price}c)`)) return;
+      if ((this.save.ownedParts[slotId] || 0) >= tier) return; // double-purchase guard
+      this.save.coins = Math.max(0, this.save.coins - opt.price);
       this.save.ownedParts[slotId] = tier;
       this.save.build[slotId] = tier;
       this.saveNow();
@@ -1189,30 +1246,161 @@ export class Game {
     this.renderAllMenuPanels();
   }
 
+  private buyOrEquipCar(carId: CarId) {
+    const spec = CARS[carId];
+    const owned = this.save.ownedCars.includes(carId) || spec.unlockLevel <= Math.max(0, this.save.unlockedLevel - 1);
+    if (owned) {
+      if (!this.save.ownedCars.includes(carId)) this.save.ownedCars.push(carId);
+      this.save.carId = carId;
+      this.saveNow();
+      this.refreshShowcaseCar();
+      this.rebuildMenuPreview(true);
+      this.toast(`${spec.name} selected`, 'Ready to race');
+      this.renderStore();
+      this.renderAllMenuPanels();
+      return;
+    }
+    const price = CAR_PRICES[carId];
+    if (this.save.coins < price) {
+      this.toast('Not enough coins', `Need ${price}c — earn coins from racing & tasks.`);
+      this.audio.beep(180, 0.14, 0.09, 'square');
+      return;
+    }
+    if (!window.confirm(`Buy ${spec.name} for ${price} coins? (Balance after: ${this.save.coins - price}c)`)) return;
+    if (this.save.ownedCars.includes(carId)) return; // double-purchase guard
+    this.save.coins = Math.max(0, this.save.coins - price);
+    this.save.ownedCars.push(carId);
+    this.save.carId = carId;
+    this.saveNow();
+    this.refreshShowcaseCar();
+    this.rebuildMenuPreview(true);
+    this.audio.beep(1046, 0.15, 0.09, 'sine');
+    this.toast(`${spec.name} purchased!`, `−${price}c · equipped`);
+    this.renderStore();
+    this.renderAllMenuPanels();
+  }
+
+  private isCosmeticEquipped(item: CosmeticItem): boolean {
+    if (item.slot === 'paint') return this.save.color === item.value;
+    if (item.slot === 'rim') return this.save.wheelColor === item.value;
+    return this.save.cosmetics[item.slot] === item.value;
+  }
+
+  private buyOrEquipCosmetic(itemId: string) {
+    const item = COSMETIC_CATALOG.find(i => i.id === itemId);
+    if (!item) return;
+    const owned = item.price === 0 || this.save.ownedCosmetics.includes(item.id);
+    if (!owned) {
+      if (this.save.coins < item.price) {
+        this.toast('Not enough coins', `Need ${item.price}c — earn coins from racing & tasks.`);
+        this.audio.beep(180, 0.14, 0.09, 'square');
+        return;
+      }
+      if (!window.confirm(`Buy ${item.name} for ${item.price} coins? (Balance after: ${this.save.coins - item.price}c)`)) return;
+      if (this.save.ownedCosmetics.includes(item.id)) return; // double-purchase guard
+      this.save.coins = Math.max(0, this.save.coins - item.price);
+      this.save.ownedCosmetics.push(item.id);
+      this.audio.beep(1046, 0.14, 0.09, 'sine');
+    }
+    if (item.slot === 'paint') { this.save.color = Number(item.value); this.garageColor = this.save.color; }
+    else if (item.slot === 'rim') this.save.wheelColor = Number(item.value);
+    else if (item.slot === 'finish') this.save.cosmetics.finish = item.value as 'gloss' | 'matte' | 'metallic';
+    else if (item.slot === 'interior') this.save.cosmetics.interior = String(item.value);
+    else this.save.cosmetics[item.slot] = Number(item.value);
+    this.smokeColor.setHex(this.save.cosmetics.smoke);
+    this.storePreviewOverride = null;
+    this.saveNow();
+    this.refreshShowcaseCar();
+    this.rebuildMenuPreview(true);
+    this.toast(`${item.name} ${owned ? 'equipped' : 'purchased & equipped'}`, item.slot.toUpperCase());
+    this.renderStore();
+    this.renderAllMenuPanels();
+  }
+
   private renderStore() {
     const s = this.save;
     this.el('store-coins').textContent = `${s.coins} coins`;
-    const html = PART_SLOTS.map(slot => {
-      const owned = s.ownedParts[slot.id] || 0;
-      const equipped = s.build[slot.id] || 0;
-      const rows = slot.options.map((opt, tier) => {
-        const locked = tier >= 2 && s.unlockedLevel < partTierUnlockLevel(tier);
-        const isOwned = owned >= tier;
-        const isEq = equipped === tier;
-        const btn = isEq
-          ? `<button class="part-btn installed" disabled>Installed</button>`
-          : locked
-            ? `<button class="part-btn" disabled>Level ${partTierUnlockLevel(tier)}</button>`
-            : isOwned
-              ? `<button class="part-btn" data-buy="${slot.id}:${tier}">Equip</button>`
-              : `<button class="part-btn" data-buy="${slot.id}:${tier}">${opt.price}c</button>`;
-        return `<div class="part-opt ${isEq ? 'equipped' : ''}">
-          <div class="po-info"><b>${opt.name}</b><span>${opt.blurb}</span></div>
-          <div class="po-mods">${this.partModsText(opt.mods)}</div>${btn}</div>`;
+    const catsEl = this.root.querySelector('#store-cats');
+    if (catsEl) {
+      catsEl.innerHTML = STORE_CATEGORIES.map(c =>
+        `<button class="store-cat-btn ${this.storeCategory === c.id ? 'active' : ''}" data-scat="${c.id}"><span>${c.icon}</span><span>${c.label}</span></button>`,
+      ).join('');
+      catsEl.querySelectorAll<HTMLElement>('[data-scat]').forEach(b => b.addEventListener('click', () => {
+        this.storeCategory = b.dataset.scat as StoreCategory;
+        this.storePreviewOverride = null;
+        this.rebuildMenuPreview(true);
+        this.renderStore();
+      }));
+    }
+
+    let gridHtml = '';
+    if (this.storeCategory === 'cars') {
+      gridHtml = CAR_ORDER.map(id => {
+        const spec = CARS[id];
+        const owned = s.ownedCars.includes(id) || spec.unlockLevel <= Math.max(0, s.unlockedLevel - 1);
+        const eq = s.carId === id;
+        const price = CAR_PRICES[id];
+        const btn = eq
+          ? `<button class="part-btn installed" disabled>Equipped</button>`
+          : owned
+            ? `<button class="part-btn" data-car-buy="${id}">Equip</button>`
+            : `<button class="part-btn" data-car-buy="${id}">Buy ${price}c</button>`;
+        return `<div class="store-card ${eq ? 'equipped' : ''}">
+          <div class="store-swatch" style="background:linear-gradient(135deg,#1e293b,${hexCss(spec.defaultColor)})">🏎</div>
+          <b>${spec.name}</b>
+          <div class="sc-desc">${spec.desc}</div>
+          <div class="sc-mods">SPD ${spec.statSpeed} · ACC ${spec.statAccel} · HND ${spec.statHandling}</div>
+          <div class="sc-actions"><button class="part-btn" data-car-prev="${id}">Preview</button>${btn}</div>
+        </div>`;
       }).join('');
-      return `<div class="part-slot panel"><h4>${slot.name}</h4><p class="slot-desc">Tier ${equipped + 1} of 4 installed</p>${rows}</div>`;
-    }).join('');
-    this.el('store-list').innerHTML = html;
+    } else if (this.storeCategory === 'engines' || this.storeCategory === 'performance') {
+      const perfIds = new Set(['tyres', 'nitro', 'brakes', 'suspension']);
+      const slots = PART_SLOTS.filter(sl => this.storeCategory === 'performance' ? perfIds.has(sl.id) : !perfIds.has(sl.id));
+      gridHtml = slots.flatMap(slot => {
+        const owned = s.ownedParts[slot.id] || 0;
+        const equipped = s.build[slot.id] || 0;
+        return slot.options.map((opt, tier) => {
+          const locked = tier >= 2 && s.unlockedLevel < partTierUnlockLevel(tier);
+          const isOwned = owned >= tier;
+          const isEq = equipped === tier;
+          const btn = isEq
+            ? `<button class="part-btn installed" disabled>Equipped</button>`
+            : locked
+              ? `<button class="part-btn" disabled>Locked (Lv${partTierUnlockLevel(tier)})</button>`
+              : isOwned
+                ? `<button class="part-btn" data-buy="${slot.id}:${tier}">Equip</button>`
+                : `<button class="part-btn" data-buy="${slot.id}:${tier}">Buy ${opt.price}c</button>`;
+          return `<div class="store-card ${isEq ? 'equipped' : ''}">
+            <div class="store-swatch" style="background:linear-gradient(135deg,#161b24,#2b3445);font-size:13px;letter-spacing:.1em;color:#ffb27a">${slot.name.toUpperCase()} · T${tier + 1}</div>
+            <b>${opt.name}</b>
+            <div class="sc-desc">${opt.blurb}</div>
+            <div class="sc-mods">${this.partModsText(opt.mods) || 'Factory baseline'}</div>
+            <div class="sc-actions">${btn}</div>
+          </div>`;
+        });
+      }).join('');
+    } else {
+      const items = COSMETIC_CATALOG.filter(i => i.cat === this.storeCategory);
+      gridHtml = items.map(item => {
+        const owned = item.price === 0 || s.ownedCosmetics.includes(item.id);
+        const eq = this.isCosmeticEquipped(item);
+        const btn = eq
+          ? `<button class="part-btn installed" disabled>Equipped</button>`
+          : owned
+            ? `<button class="part-btn" data-cos-buy="${item.id}">Equip</button>`
+            : `<button class="part-btn" data-cos-buy="${item.id}">Buy ${item.price}c</button>`;
+        const canPrev = item.slot === 'paint' || item.slot === 'rim' || item.slot === 'finish';
+        return `<div class="store-card ${eq ? 'equipped' : ''}">
+          <div class="store-swatch" style="background:${item.swatch}"></div>
+          <b>${item.name}</b>
+          <div class="sc-desc">${item.desc}</div>
+          <div class="sc-mods">${item.price === 0 ? 'Included' : owned ? 'Owned' : `${item.price} coins`}</div>
+          <div class="sc-actions">${canPrev ? `<button class="part-btn" data-cos-prev="${item.id}">Preview</button>` : ''}${btn}</div>
+        </div>`;
+      }).join('');
+    }
+
+    this.el('store-list').innerHTML = gridHtml;
     this.el('tasks-list').innerHTML = TASKS.map(t => {
       const claimed = s.claimedTasks.includes(t.id);
       const done = t.check(s);
@@ -1223,6 +1411,24 @@ export class Game {
           : `<button class="part-btn" disabled>${t.reward}c</button>`;
       return `<div class="part-opt" style="margin-bottom:8px"><div class="po-info"><b>${t.name}</b><span>${t.desc}</span></div>${btn}</div>`;
     }).join('');
+
+    this.root.querySelectorAll<HTMLElement>('[data-car-buy]').forEach(b => b.addEventListener('click', () => this.buyOrEquipCar(b.dataset.carBuy as CarId)));
+    this.root.querySelectorAll<HTMLElement>('[data-car-prev]').forEach(b => b.addEventListener('click', () => {
+      const cid = b.dataset.carPrev as CarId;
+      this.storePreviewOverride = { carId: cid, color: CARS[cid].defaultColor };
+      this.rebuildMenuPreview(true);
+    }));
+    this.root.querySelectorAll<HTMLElement>('[data-cos-buy]').forEach(b => b.addEventListener('click', () => this.buyOrEquipCosmetic(b.dataset.cosBuy || '')));
+    this.root.querySelectorAll<HTMLElement>('[data-cos-prev]').forEach(b => b.addEventListener('click', () => {
+      const item = COSMETIC_CATALOG.find(i => i.id === b.dataset.cosPrev);
+      if (!item) return;
+      this.storePreviewOverride = {
+        color: item.slot === 'paint' ? Number(item.value) : undefined,
+        rimColor: item.slot === 'rim' ? Number(item.value) : undefined,
+        finish: item.slot === 'finish' ? item.value as 'gloss' | 'matte' | 'metallic' : undefined,
+      };
+      this.rebuildMenuPreview(true);
+    }));
     this.root.querySelectorAll<HTMLElement>('[data-buy]').forEach(b => b.addEventListener('click', () => {
       const [sid, tier] = (b.dataset.buy || '').split(':');
       this.buyOrEquipPart(sid, Number(tier));
@@ -1672,11 +1878,27 @@ export class Game {
     }
     if (this.player) {
       this.player.skill = 1; this.player.topSpeedMul = 1; this.player.accelMul = 1;
+      // Apply equipped Store cosmetics (paint finish, smoke color, headlight tint, underglow)
+      const cos = this.save.cosmetics;
+      this.smokeColor.setHex(cos.smoke || 0xb8bcc2);
+      const pm = this.player.vis.paintMat;
+      pm.clearcoat = cos.finish === 'matte' ? 0.0 : 1.0;
+      pm.clearcoatRoughness = cos.finish === 'matte' ? 0.85 : cos.finish === 'metallic' ? 0.04 : 0.08;
+      pm.metalness = cos.finish === 'matte' ? 0.12 : cos.finish === 'metallic' ? 0.82 : 0.55;
+      pm.roughness = cos.finish === 'matte' ? 0.68 : cos.finish === 'metallic' ? 0.18 : 0.24;
       // Projector headlight SpotLight + volumetric beam cones (visible in dark/rain/mist)
-      const spot = new THREE.SpotLight(0xffe8bf, ENVS[cfg.track].headlight, 150, 0.5, 0.55, 1.35);
+      const spot = new THREE.SpotLight(cos.headlight || 0xffe8bf, ENVS[cfg.track].headlight, 150, 0.5, 0.55, 1.35);
       spot.position.set(0, 0.9, 1.6);
       spot.target.position.set(0, 0, 26);
       this.player.vis.group.add(spot, spot.target);
+      if (cos.underglow) {
+        const ug = new THREE.PointLight(cos.underglow, 18, 8.5, 1.4);
+        ug.position.set(0, 0.22, 0);
+        this.player.vis.group.add(ug);
+        this.underglowLight = ug;
+      } else {
+        this.underglowLight = null;
+      }
       for (const hx of [-0.62, 0.62]) {
         const beam = createVolumetricBeamCone(24, 2.75);
         beam.position.set(hx, 0.68, 2.05);
@@ -2586,9 +2808,9 @@ export class Game {
     if (r.vis.steeringPivot) {
       r.vis.steeringPivot.rotation.z = lerp(r.vis.steeringPivot.rotation.z, r.steerAngle * 2.2, 1 - Math.exp(-12 * Math.max(dt, 0.001)));
     }
-    // Tail / brake / reverse illumination
+    // Tail / brake / reverse illumination (respects Store tail light tint)
     const isReversing = r.vf < -0.5;
-    r.vis.tailMat.emissive.setHex(isReversing ? 0xeef5ff : 0xff1818);
+    r.vis.tailMat.emissive.setHex(isReversing ? 0xeef5ff : (r.isPlayer ? (this.save.cosmetics.taillight || 0xff1818) : 0xff1818));
     r.vis.tailMat.emissiveIntensity = isReversing ? 2.4 : (1.1 + r.brakeVis * 2.8);
     // Hero car headlights (smooth LED ramp-up, low/high beam), turn/hazard signals, thermal brake disc glow
     if (r.isPlayer) {
