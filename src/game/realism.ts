@@ -899,7 +899,8 @@ export function buildForestShowcase(
     const swayTime = { value: 0 };
     swayUniforms.push(swayTime);
     const leafMat = new THREE.MeshStandardMaterial({
-      map: leafTex, alphaTest: 0.38, side: THREE.DoubleSide, roughness: 0.92,
+      map: leafTex, alphaTest: 0.38, side: THREE.DoubleSide, roughness: 0.90,
+      emissive: new THREE.Color(0x283610), emissiveIntensity: 0.14, // subtle backlit leaf glow approximation
     });
     leafMat.onBeforeCompile = (shader) => {
       shader.uniforms.uSwayTime = swayTime;
@@ -909,6 +910,12 @@ export function buildForestShowcase(
          float sway = max(0.0, position.y - 2.2) * 0.085;
          transformed.x += sin(uSwayTime * 1.45 + instanceMatrix[3].x * 0.12 + instanceMatrix[3].z * 0.08) * sway;
          transformed.z += cos(uSwayTime * 1.15 + instanceMatrix[3].z * 0.11) * sway * 0.6;`,
+      );
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+         // Sun-backlit leaf translucency approximation (warm green glow on thin edges)
+         totalEmissiveRadiance += diffuseColor.rgb * vec3(0.18, 0.28, 0.06);`,
       );
     };
 
@@ -1273,6 +1280,9 @@ export const SpeedBlurShader = {
     uTint: { value: new THREE.Vector3(1.01, 1.0, 0.98) },
     uVignette: { value: 0.16 },
     uLift: { value: 0.0 },
+    uTime: { value: 0.0 },
+    uHazeUv: { value: new THREE.Vector2(0.5, 0.5) },
+    uHazeAmt: { value: 0.0 },
   },
   vertexShader: `
     varying vec2 vUv;
@@ -1289,21 +1299,32 @@ export const SpeedBlurShader = {
     uniform vec3 uTint;
     uniform float uVignette;
     uniform float uLift;
+    uniform float uTime;
+    uniform vec2 uHazeUv;
+    uniform float uHazeAmt;
     varying vec2 vUv;
     void main() {
-      vec2 dir = vUv - vec2(0.5);
+      vec2 uv = vUv;
+      // Localized heat haze distortion behind exhausts / fire (0 cost when inactive)
+      if (uHazeAmt > 0.001) {
+        float hd = length((uv - uHazeUv) * vec2(1.0, 1.4));
+        float hMask = smoothstep(0.16, 0.02, hd) * uHazeAmt;
+        uv.x += sin(uv.y * 110.0 - uTime * 22.0) * 0.0045 * hMask;
+        uv.y += cos(uv.x * 95.0 - uTime * 18.0) * 0.0030 * hMask;
+      }
+      vec2 dir = uv - vec2(0.5);
       float dist = length(dir);
       vec4 col;
       if (uStrength <= 0.001) {
-        col = texture2D(tDiffuse, vUv);
+        col = texture2D(tDiffuse, uv);
       } else {
-        // Keep center sharp, blur gently toward screen edges
-        float amt = uStrength * smoothstep(0.16, 0.72, dist);
-        col = texture2D(tDiffuse, vUv) * 0.28;
-        col += texture2D(tDiffuse, vUv - dir * amt * 0.035) * 0.22;
-        col += texture2D(tDiffuse, vUv - dir * amt * 0.070) * 0.20;
-        col += texture2D(tDiffuse, vUv + dir * amt * 0.025) * 0.16;
-        col += texture2D(tDiffuse, vUv - dir * amt * 0.105) * 0.14;
+        // Keep center sharp (player car stays crisp!), blur gently toward screen edges
+        float amt = uStrength * smoothstep(0.18, 0.74, dist);
+        col = texture2D(tDiffuse, uv) * 0.28;
+        col += texture2D(tDiffuse, uv - dir * amt * 0.035) * 0.22;
+        col += texture2D(tDiffuse, uv - dir * amt * 0.070) * 0.20;
+        col += texture2D(tDiffuse, uv + dir * amt * 0.025) * 0.16;
+        col += texture2D(tDiffuse, uv - dir * amt * 0.105) * 0.14;
       }
       // Professional color grading: lift, contrast, saturation, color temperature tint
       vec3 rgb = col.rgb + vec3(uLift);

@@ -2114,11 +2114,12 @@ export function buildHeroCar(color: number, wheelStyle = 0, rimColor = 0xffffff)
         if (!paintMat) {
           paintMat = (mt as THREE.MeshPhysicalMaterial).clone();
           paintMat.color = new THREE.Color(color);
-          paintMat.metalness = 0.65;
-          paintMat.roughness = 0.22;
+          paintMat.metalness = 0.68;
+          paintMat.roughness = 0.20;
           paintMat.clearcoat = 1.0;
-          paintMat.clearcoatRoughness = 0.06;
-          paintMat.envMapIntensity = 1.45;
+          paintMat.clearcoatRoughness = 0.05;
+          paintMat.roughnessMap = getPaintRoughTexture(); // subtle metallic flake micro-sparkle
+          paintMat.envMapIntensity = 1.5;
         }
         return paintMat;
       }

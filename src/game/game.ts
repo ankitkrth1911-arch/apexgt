@@ -268,6 +268,9 @@ export class Game {
   private clockStartMs = 0;
   private envTexByEnv: Partial<Record<EnvId, THREE.Texture>> = {};
   private pmremByWeather: Partial<Record<'forest' | 'cloudy' | 'sunset' | 'night', THREE.Texture>> = {};
+  private playerCubeRT: THREE.WebGLCubeRenderTarget | null = null;
+  private playerCubeCam: THREE.CubeCamera | null = null;
+  private cubeFrameCounter = 0;
   private particleRate = 1;
   private composer: EffectComposer | null = null;
   private renderPass: RenderPass | null = null;
@@ -3096,9 +3099,60 @@ export class Game {
         if (ctx.birds && this.save.quality !== 'low') ctx.birds.update(dt, tSec, pCar, pSpeed);
         if (ctx.drifters && this.save.quality !== 'low') ctx.drifters.update(dt, tSec, this.activePreset.wind);
         ctx.rain.update(dt, this.camera.position, this.save.quality === 'low' ? 0 : this.activePreset.rain);
+        // Real-time low-res CubeCamera reflection on player car only (every 6 frames; OFF on Low!)
+        if (this.mode === 'race' && this.player && this.save.quality !== 'low') {
+          if (!this.playerCubeRT) {
+            this.playerCubeRT = new THREE.WebGLCubeRenderTarget(128, {
+              generateMipmaps: true,
+              minFilter: THREE.LinearMipmapLinearFilter,
+            });
+            this.playerCubeCam = new THREE.CubeCamera(1.2, 480, this.playerCubeRT);
+          }
+          if (++this.cubeFrameCounter % 6 === 0 && this.playerCubeCam) {
+            const pGroup = this.player.vis.group;
+            this.playerCubeCam.position.set(this.player.pos.x, this.player.pos.y + 1.0, this.player.pos.z);
+            pGroup.visible = false;
+            this.playerCubeCam.update(this.renderer, ctx.scene);
+            pGroup.visible = true;
+            this.player.vis.paintMat.envMap = this.playerCubeRT.texture;
+            this.player.vis.paintMat.needsUpdate = true;
+          }
+        } else if (this.player && this.save.quality === 'low' && this.player.vis.paintMat.envMap === this.playerCubeRT?.texture) {
+          this.player.vis.paintMat.envMap = null;
+          this.player.vis.paintMat.needsUpdate = true;
+        }
+        // God rays: visible ONLY when the sun is in view (and OFF on Low!)
+        if (ctx.sunShafts) {
+          if (this.save.quality === 'low') {
+            ctx.sunShafts.visible = false;
+          } else {
+            this.camera.getWorldDirection(this.t3);
+            const sunDot = this.t3.dot(ctx.env.sunDir);
+            const rayGain = clamp((sunDot - 0.12) / 0.55, 0, 1);
+            ctx.sunShafts.visible = rayGain > 0.02 && (this.activePreset.id === 'sunny' || this.activePreset.id === 'sunset' || this.activePreset.id === 'misty');
+            if (ctx.sunShafts.visible) {
+              ctx.sunShafts.children.forEach(ch => {
+                const sm = (ch as THREE.Sprite).material as THREE.SpriteMaterial;
+                if (sm) sm.opacity = 0.13 * rayGain;
+              });
+            }
+          }
+        }
         if (this.blurPass) {
           const speedNorm = this.mode === 'race' && this.player ? clamp((pSpeed - 22) / 48, 0, 1) : 0;
-          this.blurPass.uniforms.uStrength.value = this.save.quality === 'high' ? speedNorm * 0.85 : speedNorm * 0.45;
+          this.blurPass.uniforms.uStrength.value = this.save.quality === 'low' ? 0 : (this.save.quality === 'high' || this.save.quality === 'ultra' ? speedNorm * 0.85 : speedNorm * 0.45);
+          this.blurPass.uniforms.uTime.value = tSec;
+          // Localized heat haze distortion behind exhausts / hood fire (OFF on Low!)
+          const hazeOn = this.save.quality !== 'low' && this.mode === 'race' && this.player && (this.player.nitroActive || this.player.damage > 72);
+          if (hazeOn && this.player) {
+            const src = this.player.nitroActive ? this.player.vis.exhaustLocal : this.player.vis.hoodLocal;
+            this.localToWorld(this.player, src.x, src.y + 0.15, src.z - (this.player.nitroActive ? 0.8 : 0), this.t4);
+            this.t4.project(this.camera);
+            this.blurPass.uniforms.uHazeUv.value.set(this.t4.x * 0.5 + 0.5, this.t4.y * 0.5 + 0.5);
+            this.blurPass.uniforms.uHazeAmt.value = this.player.nitroActive ? 1.0 : 0.75;
+          } else {
+            this.blurPass.uniforms.uHazeAmt.value = 0.0;
+          }
         }
         const w = ctx.water;
         if (w) {
