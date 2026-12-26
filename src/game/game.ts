@@ -2484,7 +2484,7 @@ export class Game {
     return {
       throttle: (k.has('ArrowUp') || k.has('KeyW') || this.touch.gas) ? 1 : 0,
       brake: (k.has('ArrowDown') || k.has('KeyS') || this.touch.brake) ? 1 : 0,
-      steer: (left ? 1 : 0) - (right ? 1 : 0),
+      steer: clamp(((left ? 1 : 0) - (right ? 1 : 0)) * (this.save.steerSens || 1.0), -1.25, 1.25),
       handbrake: k.has('Space') || this.touch.hb,
       nitro: k.has('ShiftLeft') || k.has('ShiftRight') || this.touch.nitro,
     };

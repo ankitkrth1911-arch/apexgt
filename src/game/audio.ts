@@ -12,6 +12,11 @@ export interface AmbientState {
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
+  private engineBus: GainNode | null = null;
+  private fxBus: GainNode | null = null;
+  private volMaster = 0.9;
+  private volEngine = 1.0;
+  private volFx = 1.0;
   private engOsc: OscillatorNode | null = null;
   private engOsc2: OscillatorNode | null = null;
   private engFilter: BiquadFilterNode | null = null;
@@ -52,8 +57,12 @@ export class AudioEngine {
       const AC = window.AudioContext || (window as any).webkitAudioContext;
       if (!AC) return;
       this.ctx = new AC();
-      this.master = this.ctx.createGain(); this.master.gain.value = this.muted ? 0 : 0.9;
+      this.master = this.ctx.createGain(); this.master.gain.value = this.muted ? 0 : this.volMaster;
       this.master.connect(this.ctx.destination);
+      this.engineBus = this.ctx.createGain(); this.engineBus.gain.value = this.volEngine;
+      this.engineBus.connect(this.master);
+      this.fxBus = this.ctx.createGain(); this.fxBus.gain.value = this.volFx;
+      this.fxBus.connect(this.master);
 
       // engine: saw + sub square through lowpass
       this.engFilter = this.ctx.createBiquadFilter(); this.engFilter.type = 'lowpass'; this.engFilter.frequency.value = 420; this.engFilter.Q.value = 2;
@@ -62,7 +71,7 @@ export class AudioEngine {
       this.engOsc2 = this.ctx.createOscillator(); this.engOsc2.type = 'square'; this.engOsc2.frequency.value = 28;
       const g2 = this.ctx.createGain(); g2.gain.value = 0.5;
       this.engOsc.connect(this.engFilter); this.engOsc2.connect(g2); g2.connect(this.engFilter);
-      this.engFilter.connect(this.engGain); this.engGain.connect(this.master);
+      this.engFilter.connect(this.engGain); this.engGain.connect(this.engineBus);
       this.engOsc.start(); this.engOsc2.start();
 
       // shared 2s white noise buffer
@@ -87,14 +96,14 @@ export class AudioEngine {
       const noise = this.ctx.createBufferSource(); noise.buffer = buf; noise.loop = true;
       const bp = this.ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 850; bp.Q.value = 1.1;
       this.skidGain = this.ctx.createGain(); this.skidGain.gain.value = 0;
-      noise.connect(bp); bp.connect(this.skidGain); this.skidGain.connect(this.master);
+      noise.connect(bp); bp.connect(this.skidGain); this.skidGain.connect(this.fxBus);
       noise.start();
 
       // wind: lowpass noise, gain follows speed + weather
       const windSrc = this.ctx.createBufferSource(); windSrc.buffer = pbuf; windSrc.loop = true;
       const lp = this.ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 390;
       this.windGain = this.ctx.createGain(); this.windGain.gain.value = 0;
-      windSrc.connect(lp); lp.connect(this.windGain); this.windGain.connect(this.master);
+      windSrc.connect(lp); lp.connect(this.windGain); this.windGain.connect(this.fxBus);
       windSrc.start();
 
       // crowd cheer bed (bandpass murmur that swells as car nears grandstands)
@@ -104,7 +113,7 @@ export class AudioEngine {
       this.crowdFilter.frequency.value = 720;
       this.crowdFilter.Q.value = 0.65;
       this.crowdGain = this.ctx.createGain(); this.crowdGain.gain.value = 0;
-      crowdSrc.connect(this.crowdFilter); this.crowdFilter.connect(this.crowdGain); this.crowdGain.connect(this.master);
+      crowdSrc.connect(this.crowdFilter); this.crowdFilter.connect(this.crowdGain); this.crowdGain.connect(this.fxBus);
       crowdSrc.start();
 
       // rain hiss bed (highpass + gentle lowpass)
@@ -112,20 +121,20 @@ export class AudioEngine {
       const rhp = this.ctx.createBiquadFilter(); rhp.type = 'highpass'; rhp.frequency.value = 1400;
       const rlp = this.ctx.createBiquadFilter(); rlp.type = 'lowpass'; rlp.frequency.value = 6200;
       this.rainGain = this.ctx.createGain(); this.rainGain.gain.value = 0;
-      rainSrc.connect(rhp); rhp.connect(rlp); rlp.connect(this.rainGain); this.rainGain.connect(this.master);
+      rainSrc.connect(rhp); rhp.connect(rlp); rlp.connect(this.rainGain); this.rainGain.connect(this.fxBus);
       rainSrc.start();
 
       // city distant traffic hum
       const citySrc = this.ctx.createBufferSource(); citySrc.buffer = pbuf; citySrc.loop = true;
       const clp = this.ctx.createBiquadFilter(); clp.type = 'lowpass'; clp.frequency.value = 210;
       this.cityGain = this.ctx.createGain(); this.cityGain.gain.value = 0;
-      citySrc.connect(clp); clp.connect(this.cityGain); this.cityGain.connect(this.master);
+      citySrc.connect(clp); clp.connect(this.cityGain); this.cityGain.connect(this.fxBus);
       citySrc.start();
 
       // turbo whistle (gain follows boost x rpm; silent on naturally-aspirated builds)
       this.whistleOsc = this.ctx.createOscillator(); this.whistleOsc.type = 'sine'; this.whistleOsc.frequency.value = 1600;
       this.whistleGain = this.ctx.createGain(); this.whistleGain.gain.value = 0;
-      this.whistleOsc.connect(this.whistleGain); this.whistleGain.connect(this.master);
+      this.whistleOsc.connect(this.whistleGain); this.whistleGain.connect(this.engineBus);
       this.whistleOsc.start();
       (this as any)._noiseBuf = buf;
     } catch { this.ctx = null; }
@@ -133,7 +142,19 @@ export class AudioEngine {
 
   setMuted(m: boolean) {
     this.muted = m;
-    if (this.master && this.ctx) this.master.gain.setTargetAtTime(m ? 0 : 0.9, this.ctx.currentTime, 0.05);
+    if (this.master && this.ctx) this.master.gain.setTargetAtTime(m ? 0 : this.volMaster, this.ctx.currentTime, 0.05);
+  }
+
+  /** Independent bus volume control (0..1 each). Reuses single GainNode buses — zero duplicate sources. */
+  setBusVolumes(master: number, engine: number, fx: number) {
+    this.volMaster = clamp01(master);
+    this.volEngine = clamp01(engine);
+    this.volFx = clamp01(fx);
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    if (this.master) this.master.gain.setTargetAtTime(this.muted ? 0 : this.volMaster, t, 0.05);
+    if (this.engineBus) this.engineBus.gain.setTargetAtTime(this.volEngine, t, 0.05);
+    if (this.fxBus) this.fxBus.gain.setTargetAtTime(this.volFx, t, 0.05);
   }
 
   update(rpmNorm: number, throttle: number, slip: number, active: boolean, wind = 0, ambient?: AmbientState, dt = 0.016) {
