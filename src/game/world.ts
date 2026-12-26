@@ -1938,6 +1938,12 @@ export function buildGlbCar(carId: CarId, color: number, wheelStyle = 0, rimColo
   norm.add(clone);
   body.add(norm);
 
+  const hasNamed3DWheels = (() => {
+    let f = false;
+    clone.traverse(o => { if (!f && /^3DWheel.*(Front|Rear).*[LR](_\d+)?$/i.test(o.name)) f = true; });
+    return f;
+  })();
+
   let paintMat: THREE.MeshPhysicalMaterial | null = null;
   let tailMat: THREE.MeshStandardMaterial | null = null;
   let headlightMat: THREE.MeshStandardMaterial | null = null;
@@ -1949,10 +1955,13 @@ export function buildGlbCar(carId: CarId, color: number, wheelStyle = 0, rimColo
     if (!m.isMesh) return;
     m.castShadow = true;
     m.receiveShadow = true;
+    const meshName = (m.name || '').toLowerCase();
     const mats = Array.isArray(m.material) ? m.material : [m.material];
     const mapped = mats.map(mt => {
       const n = ((mt as THREE.MeshStandardMaterial).name || '').toLowerCase();
-      if (/paint|car_body|body1|main_body/.test(n) && !/black|plastic|carbon|grill|glass|light|interior|wheel|arch/.test(n)) {
+      const isPaintByMat = /paint|car_body|body1|main_body/.test(n) && !/black|plastic|carbon|grill|glass|light|interior|wheel|arch/.test(n);
+      const isPaintByMesh = /_paint(_|nod_)/.test(meshName) && !/paint_black|plastic|chrome|glass|window|interior|wheel|rotor|caliper/.test(meshName);
+      if (isPaintByMat || isPaintByMesh) {
         if (!paintMat) {
           const base = mt as THREE.MeshStandardMaterial;
           paintMat = new THREE.MeshPhysicalMaterial({
@@ -1969,7 +1978,8 @@ export function buildGlbCar(carId: CarId, color: number, wheelStyle = 0, rimColo
         }
         return paintMat;
       }
-      if (/glass|window/.test(n) && !/black_opaque/.test(n)) {
+      const isGlass = (/glass|window/.test(n) || /_glass_/.test(meshName)) && !/black_opaque/.test(n) && !/black_opaque/.test(meshName);
+      if (isGlass) {
         const gm = (mt as THREE.MeshStandardMaterial).clone();
         gm.roughness = 0.04;
         gm.envMapIntensity = 1.5;
@@ -2020,12 +2030,22 @@ export function buildGlbCar(carId: CarId, color: number, wheelStyle = 0, rimColo
     tailMat = new THREE.MeshStandardMaterial({ color: 0x330000, emissive: 0xff1818, emissiveIntensity: 1.2 });
   }
 
+  const classifyMergedWheel = (m: THREE.Mesh): 'spin' | 'caliper' | null => {
+    if (hasNamed3DWheels || Array.isArray(m.material)) return null;
+    const mn = (m.name || '').toLowerCase();
+    const matN = (((m.material as THREE.MeshStandardMaterial)?.name) || '').toLowerCase();
+    if (/wheel_tire|wheel_rim|brake_rotor/.test(matN) || /^wheel_fl_mesh_wheel_(tire|rim)|mesh_rotor_/.test(mn)) return 'spin';
+    if (/brake_caliper/.test(matN) || /mesh_(caliper|brake_logo)_/.test(mn)) return 'caliper';
+    return null;
+  };
+
   // Merge static non-wheel meshes by material (e.g. M4 Comp: 164 meshes -> ~14 draw calls!)
   {
     group.updateMatrixWorld(true);
     const invNorm = norm.matrixWorld.clone().invert();
     const relMat = new THREE.Matrix4();
     const isWheelMesh = (o: THREE.Object3D): boolean => {
+      if ((o as THREE.Mesh).isMesh && classifyMergedWheel(o as THREE.Mesh)) return true;
       let c: THREE.Object3D | null = o;
       while (c) {
         if (/^3DWheel.*(Front|Rear).*[LR](_\d+)?$/i.test(c.name)) return true;
@@ -2095,6 +2115,141 @@ export function buildGlbCar(carId: CarId, color: number, wheelStyle = 0, rimColo
     wheelSpin.push(spin);
     wheelSteer.push(knuckle);
     wheelWorld.push(new THREE.Vector3(local.x, 0.14, local.z));
+  }
+
+  // Fallback exact quadrant wheel separation for GLBs whose 4 wheels were joined by material (M3 E36, i4 M50).
+  // Runs once during buildGlbCar(); verifies zero triangles straddle quadrant planes before detaching source meshes.
+  if (wheelSteer.length !== 4 && !hasNamed3DWheels) {
+    const candidates: { mesh: THREE.Mesh; role: 'spin' | 'caliper' }[] = [];
+    let headZSum = 0, headZCnt = 0, tailZSum = 0, tailZCnt = 0;
+    const tmpBox = new THREE.Box3(), tmpC = new THREE.Vector3();
+    clone.traverse(o => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || Array.isArray(m.material)) return;
+      const mn = (m.name || '').toLowerCase();
+      const matN = (((m.material as THREE.MeshStandardMaterial)?.name) || '').toLowerCase();
+      if (/headlight/.test(mn) || /headlight/.test(matN)) { tmpBox.setFromObject(m); tmpBox.getCenter(tmpC); headZSum += tmpC.z; headZCnt++; }
+      else if (/taillight|brakelight/.test(mn) || /taillight/.test(matN)) { tmpBox.setFromObject(m); tmpBox.getCenter(tmpC); tailZSum += tmpC.z; tailZCnt++; }
+      const role = classifyMergedWheel(m);
+      if (role) candidates.push({ mesh: m, role });
+    });
+    const frontZSign = (headZCnt > 0 && tailZCnt > 0) ? (headZSum / headZCnt >= tailZSum / tailZCnt ? 1 : -1) : 1;
+    const splitItems: { role: 'spin' | 'caliper'; isTire: boolean; mat: THREE.Material; geos: (THREE.BufferGeometry | null)[]; src: THREE.Mesh }[] = [];
+    let validSplit = candidates.length > 0;
+    const qCounts = [0, 0, 0, 0];
+    const v0 = new THREE.Vector3(), v1 = new THREE.Vector3(), v2 = new THREE.Vector3();
+    const invGroup = group.matrixWorld.clone().invert();
+    const toGroup = new THREE.Matrix4();
+
+    for (const c of candidates) {
+      const srcGeo = c.mesh.geometry as THREE.BufferGeometry;
+      const posAttr = srcGeo.getAttribute('position');
+      if (!posAttr) { validSplit = false; break; }
+      const g = srcGeo.clone();
+      toGroup.multiplyMatrices(invGroup, c.mesh.matrixWorld);
+      g.applyMatrix4(toGroup);
+      const nonIdx = g.index ? g.toNonIndexed() : g;
+      if (nonIdx !== g) g.dispose();
+      const p = nonIdx.getAttribute('position');
+      const nrm = nonIdx.getAttribute('normal');
+      const uv = nonIdx.getAttribute('uv');
+      const buckets: { pos: number[]; nrm: number[]; uv: number[] }[] = [
+        { pos: [], nrm: [], uv: [] }, { pos: [], nrm: [], uv: [] },
+        { pos: [], nrm: [], uv: [] }, { pos: [], nrm: [], uv: [] },
+      ];
+      let straddled = false;
+      for (let i = 0; i < p.count; i += 3) {
+        v0.fromBufferAttribute(p, i); v1.fromBufferAttribute(p, i + 1); v2.fromBufferAttribute(p, i + 2);
+        const q0 = (v0.x >= 0 ? 1 : 0) + (v0.z >= 0 ? 2 : 0);
+        const q1 = (v1.x >= 0 ? 1 : 0) + (v1.z >= 0 ? 2 : 0);
+        const q2 = (v2.x >= 0 ? 1 : 0) + (v2.z >= 0 ? 2 : 0);
+        if (q0 !== q1 || q0 !== q2) { straddled = true; break; }
+        const bk = buckets[q0];
+        for (let k = 0; k < 3; k++) {
+          const vi = i + k;
+          bk.pos.push(p.getX(vi), p.getY(vi), p.getZ(vi));
+          if (nrm) bk.nrm.push(nrm.getX(vi), nrm.getY(vi), nrm.getZ(vi));
+          if (uv) bk.uv.push(uv.getX(vi), uv.getY(vi));
+        }
+        qCounts[q0]++;
+      }
+      nonIdx.dispose();
+      if (straddled) { validSplit = false; break; }
+      const matN = (((c.mesh.material as THREE.MeshStandardMaterial)?.name) || '').toLowerCase();
+      const isTire = /wheel_tire/.test(matN) || /wheel_tire/.test((c.mesh.name || '').toLowerCase());
+      const geos: (THREE.BufferGeometry | null)[] = buckets.map(bk => {
+        if (bk.pos.length === 0) return null;
+        const ng = new THREE.BufferGeometry();
+        ng.setAttribute('position', new THREE.Float32BufferAttribute(bk.pos, 3));
+        if (nrm) ng.setAttribute('normal', new THREE.Float32BufferAttribute(bk.nrm, 3));
+        else ng.computeVertexNormals();
+        if (uv) ng.setAttribute('uv', new THREE.Float32BufferAttribute(bk.uv, 2));
+        return ng;
+      });
+      splitItems.push({ role: c.role, isTire, mat: c.mesh.material as THREE.Material, geos, src: c.mesh });
+    }
+
+    if (validSplit && qCounts.every(cnt => cnt > 0)) {
+      // Compute exact wheel pivot centers from tire geometry (fallback to spin geometry if no tire matched)
+      const pivots = [0, 1, 2, 3].map(q => {
+        const box = new THREE.Box3();
+        let used = false;
+        for (const it of splitItems) {
+          if (!it.isTire || !it.geos[q]) continue;
+          it.geos[q]!.computeBoundingBox();
+          box.union(it.geos[q]!.boundingBox!);
+          used = true;
+        }
+        if (!used) {
+          for (const it of splitItems) {
+            if (it.role !== 'spin' || !it.geos[q]) continue;
+            it.geos[q]!.computeBoundingBox();
+            box.union(it.geos[q]!.boundingBox!);
+            used = true;
+          }
+        }
+        const ctr = new THREE.Vector3();
+        if (used) box.getCenter(ctr);
+        return ctr;
+      });
+      // Build 4 knuckles & spin pivots (order: front L/R, rear L/R)
+      const qOrder = [0, 1, 2, 3].sort((a, b) => {
+        const fa = ((a & 2) ? 1 : -1) * frontZSign;
+        const fb = ((b & 2) ? 1 : -1) * frontZSign;
+        if (fa !== fb) return fb - fa;
+        return (a & 1) - (b & 1);
+      });
+      for (const q of qOrder) {
+        const pv = pivots[q];
+        const isFront = (((q & 2) ? 1 : -1) * frontZSign) > 0;
+        const knuckle = new THREE.Group();
+        knuckle.rotation.order = 'YXZ';
+        knuckle.position.copy(pv);
+        knuckle.userData.baseY = pv.y;
+        knuckle.userData.heroWheel = true;
+        knuckle.userData.isFrontSteer = isFront;
+        group.add(knuckle);
+        const spin = new THREE.Group();
+        knuckle.add(spin);
+        for (const it of splitItems) {
+          const geo = it.geos[q];
+          if (!geo) continue;
+          geo.translate(-pv.x, -pv.y, -pv.z);
+          const part = new THREE.Mesh(geo, it.mat);
+          part.castShadow = true;
+          part.receiveShadow = true;
+          if (it.role === 'spin') spin.add(part);
+          else knuckle.add(part);
+        }
+        wheelSpin.push(spin);
+        wheelSteer.push(knuckle);
+        wheelWorld.push(new THREE.Vector3(pv.x, 0.14, pv.z));
+      }
+      // Remove the original merged multi-wheel meshes so nothing renders twice
+      for (const it of splitItems) it.src.removeFromParent();
+    } else {
+      for (const it of splitItems) for (const g of it.geos) g?.dispose();
+    }
   }
   // Safe default wheel emitter coords when model doesn't expose 4 separable wheel groups
   if (wheelWorld.length !== 4) {
