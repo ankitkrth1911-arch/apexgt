@@ -30,18 +30,34 @@ button{font-family:inherit;cursor:pointer}
 .topbar h2{font-family:Rajdhani,Inter,sans-serif;font-size:34px;margin:0;letter-spacing:.1em;text-transform:uppercase}
 .back-btn{background:rgba(10,14,20,.7);border:1px solid rgba(255,255,255,.18);color:#dbe4ef;padding:9px 16px;font-family:Rajdhani,sans-serif;font-size:16px;font-weight:600;letter-spacing:.14em;text-transform:uppercase}
 .back-btn:hover{border-color:#ff6a26;color:#fff}
-/* ---------- main menu ---------- */
-#screen-menu{justify-content:space-between;padding:34px 40px 28px}
-.menu-main{display:flex;justify-content:space-between;align-items:flex-start;gap:30px;width:100%}
-.menu-left{max-width:560px}
-.menu-stats{display:flex;gap:10px;margin-top:22px;flex-wrap:wrap}
-.selection-card{width:340px;padding:20px 22px;margin-top:120px}
-.selection-card h3{font-family:Rajdhani,sans-serif;font-size:26px;margin:6px 0 2px;letter-spacing:.08em;text-transform:uppercase}
-.selection-card .rows{margin:14px 0 18px;display:grid;gap:8px;font-size:13px;color:#a9bacc}
+/* ---------- main menu (compact front page redesign) ---------- */
+#screen-menu{justify-content:space-between;padding:24px 30px 18px}
+#screen-menu::before{background:linear-gradient(90deg,rgba(6,9,14,.58) 0%,rgba(6,9,14,.22) 38%,rgba(6,9,14,.02) 72%),linear-gradient(0deg,rgba(6,9,14,.42),transparent 42%)}
+.menu-main{display:flex;justify-content:space-between;align-items:stretch;gap:20px;width:100%;flex:1;min-height:0}
+.menu-left{display:flex;flex-direction:column;justify-content:flex-start;max-width:240px}
+.menu-left .brand .logo{font-size:48px}
+.menu-left .brand .tag{margin-top:4px;font-size:10px;letter-spacing:.3em}
+.menu-list{width:220px;margin-top:18px;background:rgba(8,12,18,.68);border:1px solid rgba(255,255,255,.14);backdrop-filter:blur(10px);overflow:hidden}
+.menu-row{display:flex;align-items:center;justify-content:space-between;width:100%;padding:10px 14px;background:transparent;border:0;border-bottom:1px solid rgba(255,255,255,.08);border-left:3px solid transparent;color:#dbe4ef;font-family:Rajdhani,Inter,sans-serif;font-size:15px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;text-align:left;transition:background .14s,border-color .14s,color .14s}
+.menu-row:last-child{border-bottom:0}
+.menu-row:hover{background:rgba(255,106,38,.14);border-left-color:#ff6a26;color:#fff}
+.menu-row.active,.menu-row.primary-row{background:rgba(255,106,38,.2);border-left-color:#ff6a26;color:#fff}
+.menu-row .k{font-family:Inter,sans-serif;font-size:10px;font-weight:600;letter-spacing:.1em;color:#93a7bd}
+.menu-row.primary-row .k{color:#ffb27a}
+.menu-stats{display:flex;gap:6px;margin-top:12px;flex-wrap:wrap}
+.menu-right{display:flex;flex-direction:column;justify-content:space-between;align-items:flex-end;gap:12px;min-height:0}
+.selection-card{width:300px;padding:14px 16px;margin-top:0}
+.selection-card h3{font-family:Rajdhani,sans-serif;font-size:22px;margin:4px 0 2px;letter-spacing:.08em;text-transform:uppercase}
+.selection-card .rows{margin:8px 0 12px;display:grid;gap:5px;font-size:12px;color:#a9bacc}
 .selection-card .rows b{color:#fff;float:right}
-.big-cta{width:100%;padding:15px;border:0;background:linear-gradient(90deg,#ff5a14,#ff8a2a);color:#171006;font-family:Rajdhani,sans-serif;font-size:24px;font-weight:700;letter-spacing:.18em;text-transform:uppercase;box-shadow:0 12px 34px rgba(255,90,20,.35)}
+.big-cta{width:100%;padding:11px;border:0;background:linear-gradient(90deg,#ff5a14,#ff8a2a);color:#171006;font-family:Rajdhani,sans-serif;font-size:20px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;box-shadow:0 10px 26px rgba(255,90,20,.32)}
 .big-cta:hover{filter:brightness(1.12)}
-.menu-foot{display:flex;justify-content:space-between;align-items:flex-end;color:#7e90a6;font-size:12px;letter-spacing:.06em}
+.car-preview-card{display:flex;flex-direction:column;align-items:center;width:290px;padding:6px 8px 8px;background:rgba(8,12,18,.44);border:1px solid rgba(255,255,255,.1);backdrop-filter:blur(6px)}
+#menu-car-stage{width:274px;height:155px;position:relative;overflow:hidden}
+#menu-car-stage canvas{display:block;width:100%;height:100%}
+#menu-car-name{font-family:Rajdhani,Inter,sans-serif;font-size:14px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#eef2f6;margin-top:2px;text-align:center}
+#menu-car-sub{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:#93a7bd;margin-top:1px}
+.menu-foot{display:flex;justify-content:space-between;align-items:flex-end;color:#9fb0c3;font-size:11px;letter-spacing:.06em;margin-top:8px}
 .controls-hint{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 kbd{display:inline-block;min-width:24px;text-align:center;padding:2px 6px;border:1px solid rgba(255,255,255,.25);border-bottom-width:2px;border-radius:4px;background:rgba(255,255,255,.07);color:#e8eef6;font-family:Inter,sans-serif;font-size:11px;font-weight:700}
 /* ---------- garage ---------- */
@@ -212,8 +228,15 @@ kbd{display:inline-block;min-width:24px;text-align:center;padding:2px 6px;border
 #vignette{position:absolute;inset:0;z-index:5;pointer-events:none;background:radial-gradient(ellipse at center,transparent 62%,rgba(0,0,0,.38) 100%)}
 @media (max-width:900px){
  .brand .logo{font-size:42px}
- #screen-menu{padding:20px}
- .selection-card{display:none}
+ #screen-menu{padding:14px;overflow-y:auto}
+ .menu-main{flex-direction:column;align-items:stretch}
+ .menu-left{max-width:100%}
+ .menu-list{width:100%;max-width:280px}
+ .menu-right{align-items:stretch}
+ .selection-card{width:100%;max-width:340px}
+ .car-preview-card{width:100%;max-width:340px}
+ #menu-car-stage{width:100%;height:140px}
+ .menu-foot{flex-direction:column;align-items:flex-start;gap:6px}
  .menu-btn{width:230px;font-size:17px}
  .pos-big{font-size:34px}.speed-num{font-size:52px}
  #center-msg .big{font-size:54px}

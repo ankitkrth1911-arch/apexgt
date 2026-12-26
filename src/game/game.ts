@@ -285,7 +285,7 @@ export class Game {
   private audio = new AudioEngine();
 
   private mode: 'menu' | 'race' = 'menu';
-  private screen: 'menu' | 'garage' | 'levels' | 'ach' | 'help' | 'pause' | 'results' | 'store' | 'builder' | 'none' = 'menu';
+  private screen: 'menu' | 'garage' | 'levels' | 'ach' | 'help' | 'settings' | 'pause' | 'results' | 'store' | 'builder' | 'none' = 'menu';
   private paused = false;
 
   private racers: Racer[] = [];
@@ -307,6 +307,13 @@ export class Game {
 
   private keys = new Set<string>();
   private touch = { left: false, right: false, gas: false, brake: false, hb: false, nitro: false };
+  private previewRenderer: THREE.WebGLRenderer | null = null;
+  private previewScene: THREE.Scene | null = null;
+  private previewCam: THREE.PerspectiveCamera | null = null;
+  private previewTurntable: THREE.Group | null = null;
+  private previewCarKey = '';
+  private previewAngle = 0.65;
+  private previewReady = false;
   private cameraMode = 0;
   private headlightMode: 0 | 1 | 2 = 1; // 0 = Off, 1 = Low Beam, 2 = High Beam
   private hazardOn = false;
@@ -382,6 +389,7 @@ export class Game {
     this.applyQuality();
     this.bindUI();
     this.bindKeys();
+    this.initMenuPreview();
     window.addEventListener('resize', () => this.onResize());
     this.onResize();
     this.renderAllMenuPanels();
@@ -453,21 +461,24 @@ export class Game {
         <div class="menu-main">
           <div class="menu-left">
             <div class="brand"><div class="logo">APEX<em>GP</em></div><div class="tag">Realistic 3D Racing</div></div>
-            <div style="margin-top:26px">
-              <button class="menu-btn primary" id="btn-continue">Race <span class="k">ENTER</span></button>
-              <button class="menu-btn" id="btn-garage">Garage <span class="k">CARS</span></button>
-              <button class="menu-btn" id="btn-store">Store <span class="k" id="coins-label">600c</span></button>
-              <button class="menu-btn" id="btn-builder">Engine Builder <span class="k">TUNE</span></button>
-              <button class="menu-btn" id="btn-levels">Levels <span class="k">10 ROUNDS</span></button>
-              <button class="menu-btn" id="btn-ach">Achievements <span class="k" id="ach-count">0/11</span></button>
-              <button class="menu-btn" id="btn-help">How to Play <span class="k">CONTROLS</span></button>
-              <button class="menu-btn" id="btn-reset-save">Reset Save <span class="k">ERASE</span></button>
-              <button class="menu-btn" id="btn-weather">Weather <span class="k" id="weather-label">Auto</span></button>
-              <button class="menu-btn" id="btn-quality">Graphics <span class="k" id="quality-label">High</span></button>
-            </div>
+            <nav class="menu-list" aria-label="Main Menu">
+              <button class="menu-row primary-row active" id="btn-continue"><span>Race</span><span class="k">ENTER</span></button>
+              <button class="menu-row" id="btn-garage"><span>Garage</span><span class="k">CARS</span></button>
+              <button class="menu-row" id="btn-store"><span>Store</span><span class="k" id="coins-label">600c</span></button>
+              <button class="menu-row" id="btn-levels"><span>Levels</span><span class="k">10</span></button>
+              <button class="menu-row" id="btn-ach"><span>Achievements</span><span class="k" id="ach-count">0/11</span></button>
+              <button class="menu-row" id="btn-settings"><span>Settings</span><span class="k">OPT</span></button>
+            </nav>
             <div class="menu-stats" id="menu-stats"></div>
           </div>
-          <div class="selection-card panel" id="menu-summary"></div>
+          <div class="menu-right">
+            <div class="selection-card panel" id="menu-summary"></div>
+            <div class="car-preview-card" id="menu-car-preview">
+              <div id="menu-car-stage"></div>
+              <div id="menu-car-name">Falcon GT</div>
+              <div id="menu-car-sub">Selected Vehicle</div>
+            </div>
+          </div>
         </div>
         <div class="menu-foot">
           <div>Progress saves automatically in this browser.</div>
@@ -476,6 +487,19 @@ export class Game {
             <span><kbd>Space</kbd> drift</span><span><kbd>Shift</kbd> nitro</span><span><kbd>C</kbd> cam</span><span><kbd>L</kbd> lights</span><span><kbd>H</kbd> hazard</span><span><kbd>Esc</kbd> pause</span>
           </div>
         </div>
+      </div>
+
+      <div id="screen-settings" class="screen hidden">
+        <div class="topbar"><button class="back-btn" data-back>Back</button><h2>Settings</h2></div>
+        <div class="center-wrap"><div class="dialog panel" style="width:min(420px,100%)">
+          <div class="sub">Graphics, weather, controls and saved data</div>
+          <div class="btn-col">
+            <button class="menu-btn" id="btn-quality" style="width:100%">Graphics <span class="k" id="quality-label">High</span></button>
+            <button class="menu-btn" id="btn-weather" style="width:100%">Weather <span class="k" id="weather-label">Auto</span></button>
+            <button class="menu-btn" id="btn-help" style="width:100%">How to Play <span class="k">CONTROLS</span></button>
+            <button class="menu-btn" id="btn-reset-save" style="width:100%;border-color:rgba(255,90,90,.35);color:#ffb3b3">Reset Save <span class="k">ERASE</span></button>
+          </div>
+        </div></div>
       </div>
 
       <div id="screen-garage" class="screen hidden">
@@ -610,7 +634,7 @@ export class Game {
     const hudOn = this.mode === 'race' && this.screen !== 'results' && this.screen !== 'pause';
     this.el('hud').classList.toggle('hidden', !hudOn);
     if (!hudOn) this.el('touch').style.display = '';
-    for (const [id, scr] of [['screen-menu', 'menu'], ['screen-garage', 'garage'], ['screen-levels', 'levels'], ['screen-ach', 'ach'], ['screen-help', 'help'], ['screen-pause', 'pause'], ['screen-results', 'results'], ['screen-store', 'store'], ['screen-builder', 'builder']] as const) {
+    for (const [id, scr] of [['screen-menu', 'menu'], ['screen-garage', 'garage'], ['screen-levels', 'levels'], ['screen-ach', 'ach'], ['screen-help', 'help'], ['screen-settings', 'settings'], ['screen-pause', 'pause'], ['screen-results', 'results'], ['screen-store', 'store'], ['screen-builder', 'builder']] as const) {
       this.el(id).classList.toggle('hidden', this.screen !== scr);
     }
   }
@@ -633,19 +657,19 @@ export class Game {
     click('btn-continue', () => void this.startRace(this.save.level));
     click('btn-garage', () => this.showScreen('garage'));
     click('btn-store', () => this.showScreen('store'));
-    click('btn-builder', () => this.showScreen('builder'));
     click('btn-garage-builder', () => this.showScreen('builder'));
     click('btn-store-builder', () => this.showScreen('builder'));
     click('btn-levels', () => this.showScreen('levels'));
     click('btn-ach', () => this.showScreen('ach'));
+    click('btn-settings', () => this.showScreen('settings'));
     click('btn-help', () => this.showScreen('help'));
     click('btn-reset-save', () => {
-      const b = this.el('btn-reset-save');
-      if (!this.resetArmed) { this.resetArmed = true; b.innerHTML = 'Tap again to erase save <span class="k">SURE?</span>'; setTimeout(() => { this.resetArmed = false; b.innerHTML = 'Reset Save <span class="k">ERASE</span>'; }, 3500); return; }
+      if (!window.confirm('Erase all saved Apex GP progress, coins, unlocks, and achievements? This cannot be undone.')) return;
       this.resetArmed = false;
       this.save = defaultSave(); this.saveNow();
       this.previewLevel = 1; this.garageColor = PAINTS[0].color;
       this.renderAllMenuPanels();
+      this.rebuildMenuPreview(true);
       void this.loadMenuScene(1);
       this.toast('Save erased', 'All progress has been reset.');
     });
@@ -953,6 +977,106 @@ export class Game {
     old.vis = vis; old.spec = CARS[this.save.carId];
     old.vis.group.position.set(old.pos.x, old.visY, old.pos.z);
     old.vis.group.rotation.y = old.yaw;
+    this.rebuildMenuPreview(true);
+  }
+
+  /* ---------------- bottom-right 3D car turntable preview ---------------- */
+
+  private initMenuPreview() {
+    const stage = this.root.querySelector('#menu-car-stage') as HTMLElement | null;
+    if (!stage) return;
+    try {
+      const w = Math.max(200, stage.clientWidth || 274);
+      const h = Math.max(120, stage.clientHeight || 155);
+      const r = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'low-power' });
+      r.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+      r.setSize(w, h);
+      r.toneMapping = THREE.ACESFilmicToneMapping;
+      r.toneMappingExposure = 1.18;
+      stage.innerHTML = '';
+      stage.appendChild(r.domElement);
+
+      const s = new THREE.Scene();
+      const cam = new THREE.PerspectiveCamera(34, w / h, 0.1, 40);
+      cam.position.set(0, 1.85, 6.2);
+      cam.lookAt(0, 0.55, 0);
+
+      // Overhead spotlight + soft rim light + subtle hemisphere fill
+      const hemi = new THREE.HemisphereLight(0xdce8ff, 0x22262e, 0.85);
+      s.add(hemi);
+      const spot = new THREE.SpotLight(0xfff5e6, 55, 22, 0.58, 0.55, 1.2);
+      spot.position.set(0.6, 5.2, 1.8);
+      spot.target.position.set(0, 0, 0);
+      s.add(spot, spot.target);
+      const rim = new THREE.DirectionalLight(0x7cc4ff, 1.8);
+      rim.position.set(-4, 2.2, -3.5);
+      s.add(rim);
+      const warmRim = new THREE.DirectionalLight(0xff9452, 0.9);
+      warmRim.position.set(4.5, 1.4, -2.5);
+      s.add(warmRim);
+
+      // Round brushed-metal turntable platform with glowing accent ring
+      const tt = new THREE.Group();
+      const plat = new THREE.Mesh(
+        new THREE.CylinderGeometry(2.65, 2.8, 0.16, 48),
+        new THREE.MeshStandardMaterial({ color: 0x161b24, metalness: 0.68, roughness: 0.34 }),
+      );
+      plat.position.y = -0.08;
+      tt.add(plat);
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(2.67, 0.024, 10, 64),
+        new THREE.MeshBasicMaterial({ color: 0xff6a26 }),
+      );
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = 0.0;
+      tt.add(ring);
+      s.add(tt);
+
+      this.previewRenderer = r;
+      this.previewScene = s;
+      this.previewCam = cam;
+      this.previewTurntable = tt;
+      this.previewReady = true;
+      this.rebuildMenuPreview(true);
+    } catch {
+      this.previewReady = false;
+    }
+  }
+
+  private rebuildMenuPreview(force = false) {
+    if (!this.previewReady || !this.previewTurntable) return;
+    const hasHero = !!realCarTemplate.scene;
+    const key = `${this.save.carId}|${this.save.color}|${this.save.wheelStyle}|${this.save.wheelColor}|${hasHero ? 1 : 0}`;
+    const nameEl = this.root.querySelector('#menu-car-name');
+    const subEl = this.root.querySelector('#menu-car-sub');
+    if (nameEl) nameEl.textContent = CARS[this.save.carId].name;
+    if (subEl) {
+      const pName = PAINTS.find(p => p.color === this.save.color)?.name ?? 'Custom Paint';
+      subEl.textContent = pName;
+    }
+    if (!force && key === this.previewCarKey) return;
+    this.previewCarKey = key;
+    const old = this.previewTurntable.getObjectByName('previewCar');
+    if (old) {
+      this.previewTurntable.remove(old);
+      this.disposeObject(old);
+    }
+    const vis = this.makePlayerVisual(CARS[this.save.carId], this.save.color);
+    vis.group.name = 'previewCar';
+    vis.group.position.set(0, 0, 0);
+    // Keep contact shadow crisp directly under the car on the turntable
+    vis.contactShadow.position.y = 0.015;
+    this.previewTurntable.add(vis.group);
+    if (this.previewScene && this.envTexByEnv.mountain) {
+      this.previewScene.environment = this.envTexByEnv.mountain;
+    }
+  }
+
+  private tickMenuPreview(dt: number) {
+    if (!this.previewReady || this.screen !== 'menu' || !this.previewRenderer || !this.previewScene || !this.previewCam || !this.previewTurntable) return;
+    this.previewAngle += dt * 0.42;
+    this.previewTurntable.rotation.y = this.previewAngle;
+    this.previewRenderer.render(this.previewScene, this.previewCam);
   }
 
   private selectGarageCar(id: CarId) {
@@ -1272,6 +1396,7 @@ export class Game {
       this.ctx.scene.add(newVis.group);
       prev.vis = newVis;
     }
+    this.rebuildMenuPreview(true);
     if (this.mode === 'menu' && this.ctx) this.applyWeather();
     // Stage 5: Background-prefetch remaining HDRIs so weather switching is instant
     void this.prefetchRemainingHdris();
@@ -2989,6 +3114,7 @@ export class Game {
       if (this.mode === 'menu') {
         this.menuAngle += dt * (this.screen === 'garage' ? 0.34 : 0.09);
         this.updateMenuCamera(dt);
+        this.tickMenuPreview(dt);
         for (const r of this.racers) {
           r.vel.set(0, 0, 0);
           r.vis.group.position.set(r.pos.x, r.pos.y, r.pos.z);
