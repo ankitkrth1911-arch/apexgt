@@ -344,6 +344,9 @@ export class Game {
   private previewCarKey = '';
   private previewAngle = 0.65;
   private previewReady = false;
+  private previewGen = 0;
+  private selectionGen = 0;
+  private previewFrameAcc = 0;
   private storeCategory: StoreCategory = 'cars';
   private storePreviewOverride: { carId?: CarId; color?: number; rimColor?: number; finish?: 'gloss' | 'matte' | 'metallic' } | null = null;
   private underglowLight: THREE.PointLight | null = null;
@@ -415,16 +418,7 @@ export class Game {
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(this.blurPass);
     this.composer.addPass(new OutputPass());
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    try {
-      for (const id of ['city', 'desert', 'mountain'] as EnvId[]) {
-        this.envTexByEnv[id] = pmrem.fromScene(buildEnvironmentScene(ENVS[id]), 0.06).texture;
-      }
-    } catch {
-      const t = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-      for (const id of ['city', 'desert', 'mountain'] as EnvId[]) this.envTexByEnv[id] = t;
-    }
-    pmrem.dispose();
+    // Defer PMREM environment generation until the active environment is actually needed (no 3-scene constructor stall!).
     this.applyQuality();
     this.bindUI();
     this.bindKeys();
@@ -432,6 +426,7 @@ export class Game {
     window.addEventListener('resize', () => this.onResize());
     this.onResize();
     this.renderAllMenuPanels();
+    this.perfLog('constructor init', performance.now());
     void this.init();
     this.renderer.setAnimationLoop(() => this.tick());
     if (new URLSearchParams(window.location.search).has('debug')) {
@@ -864,7 +859,7 @@ export class Game {
         }
       });
     }
-    const targetEnv = pm ?? this.envTexByEnv[ctx.env.id] ?? null;
+    const targetEnv = pm ?? this.ensureEnvPmrem(ctx.env.id);
     if (ctx.scene.environment !== targetEnv && targetEnv) ctx.scene.environment = targetEnv;
     (ctx.scene as any).environmentIntensity = this.save.quality === 'low' ? 0.14 : p.envIntensity;
     for (const r of this.racers) {
@@ -1090,12 +1085,46 @@ export class Game {
     }));
   }
 
+  private ensureEnvPmrem(envId: EnvId): THREE.Texture | null {
+    const cached = this.envTexByEnv[envId];
+    if (cached) return cached;
+    const t0 = performance.now();
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    try {
+      const tex = pmrem.fromScene(buildEnvironmentScene(ENVS[envId]), 0.06).texture;
+      this.envTexByEnv[envId] = tex;
+      this.perfLog(`PMREM fallback ${envId}`, t0);
+      return tex;
+    } catch {
+      try {
+        const tex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+        this.envTexByEnv[envId] = tex;
+        this.perfLog(`PMREM RoomEnvironment ${envId}`, t0);
+        return tex;
+      } catch {
+        return null;
+      }
+    } finally {
+      pmrem.dispose();
+    }
+  }
+
+  private setPreviewStatus(msg: string | null, isError = false) {
+    for (const id of ['menu-car-sub', 'store-car-meta']) {
+      const el = this.root.querySelector(`#${id}`) as HTMLElement | null;
+      if (!el || msg === null) continue;
+      el.textContent = msg;
+      el.style.color = isError ? '#ff8b8b' : '';
+    }
+  }
+
   private refreshShowcaseCar() {
     if (!this.player || this.mode !== 'menu' || !this.ctx) return;
     const old = this.player;
+    const targetId = this.save.carId;
     const finish = this.save.cosmetics.finish;
     // Fast in-place paint/finish update when the car model itself didn't change (0ms, zero stutter!)
-    if (old.spec.id === this.save.carId) {
+    if (old.spec.id === targetId) {
       const pm = old.vis.paintMat;
       pm.color.setHex(this.garageColor);
       pm.clearcoat = finish === 'matte' ? 0.0 : 1.0;
@@ -1105,7 +1134,21 @@ export class Game {
       this.rebuildMenuPreview(false);
       return;
     }
-    const vis = this.makePlayerVisual(CARS[this.save.carId], this.garageColor);
+    if (!realCarTemplates[targetId]) {
+      // Load the exact selected car asynchronously instead of throwing or substituting another car!
+      const gen = ++this.selectionGen;
+      void this.loadCarAsset(targetId).then(() => {
+        if (gen !== this.selectionGen || this.save.carId !== targetId) return;
+        if (!realCarTemplates[targetId]) {
+          this.setPreviewStatus(`Could not load ${CARS[targetId].name}`, true);
+          return;
+        }
+        this.refreshShowcaseCar();
+      });
+      this.rebuildMenuPreview(true);
+      return;
+    }
+    const vis = this.makePlayerVisual(CARS[targetId], this.garageColor);
     vis.group.rotation.order = 'YXZ';
     this.ctx.scene.remove(old.vis.group);
     this.disposeObject(old.vis.group);
@@ -1113,7 +1156,7 @@ export class Game {
     // keep contact-shadow registration pointing at the new blob
     const ci = this.ctx.aoDecals.indexOf(old.vis.contactShadow);
     if (ci >= 0) this.ctx.aoDecals[ci] = vis.contactShadow;
-    old.vis = vis; old.spec = CARS[this.save.carId];
+    old.vis = vis; old.spec = CARS[targetId];
     old.vis.group.position.set(old.pos.x, old.visY, old.pos.z);
     old.vis.group.rotation.y = old.yaw;
     this.rebuildMenuPreview(true);
@@ -1127,8 +1170,9 @@ export class Game {
     try {
       const w = Math.max(200, stage.clientWidth || 274);
       const h = Math.max(120, stage.clientHeight || 155);
+      // Lightweight low-power context isolated inside #menu-car-stage (keeps CSS blur/z-index clean, capped DPR 1.0, ~30 FPS).
       const r = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'low-power' });
-      r.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+      r.setPixelRatio(1);
       r.setSize(w, h);
       r.toneMapping = THREE.ACESFilmicToneMapping;
       r.toneMappingExposure = 1.18;
@@ -1141,16 +1185,16 @@ export class Game {
       cam.lookAt(0, 0.55, 0);
 
       // Overhead spotlight + soft rim light + subtle hemisphere fill
-      const hemi = new THREE.HemisphereLight(0xdce8ff, 0x22262e, 0.85);
+      const hemi = new THREE.HemisphereLight(0xdce8ff, 0x22262e, 0.9);
       s.add(hemi);
       const spot = new THREE.SpotLight(0xfff5e6, 55, 22, 0.58, 0.55, 1.2);
       spot.position.set(0.6, 5.2, 1.8);
       spot.target.position.set(0, 0, 0);
       s.add(spot, spot.target);
-      const rim = new THREE.DirectionalLight(0x7cc4ff, 1.8);
+      const rim = new THREE.DirectionalLight(0x7cc4ff, 1.9);
       rim.position.set(-4, 2.2, -3.5);
       s.add(rim);
-      const warmRim = new THREE.DirectionalLight(0xff9452, 0.9);
+      const warmRim = new THREE.DirectionalLight(0xff9452, 0.95);
       warmRim.position.set(4.5, 1.4, -2.5);
       s.add(warmRim);
 
@@ -1176,8 +1220,12 @@ export class Game {
       this.previewCam = cam;
       this.previewTurntable = tt;
       this.previewReady = true;
-      this.rebuildMenuPreview(true);
-    } catch {
+      // Do NOT call rebuildMenuPreview() here before GLBs are loaded — update metadata & show loading status cleanly.
+      const nameEl = this.root.querySelector('#menu-car-name');
+      if (nameEl) nameEl.textContent = CARS[this.save.carId].name;
+      this.setPreviewStatus(`Loading ${CARS[this.save.carId].name}…`, false);
+    } catch (err) {
+      console.warn('[Apex GP] Failed to initialize 3D preview renderer:', err);
       this.previewReady = false;
     }
   }
@@ -1191,22 +1239,49 @@ export class Game {
     const finish = ov?.finish ?? this.save.cosmetics.finish;
     const key = `${carId}|${color}|${this.save.wheelStyle}|${rimCol}|${finish}|${realCarTemplates[carId] ? 1 : 0}`;
     const nameEl = this.root.querySelector('#menu-car-name');
-    const subEl = this.root.querySelector('#menu-car-sub');
+    const subEl = this.root.querySelector('#menu-car-sub') as HTMLElement | null;
     const sNameEl = this.root.querySelector('#store-car-name');
-    const sMetaEl = this.root.querySelector('#store-car-meta');
+    const sMetaEl = this.root.querySelector('#store-car-meta') as HTMLElement | null;
     const pName = PAINTS.find(p => p.color === color)?.name ?? 'Custom Paint';
     if (nameEl) nameEl.textContent = CARS[carId].name;
-    if (subEl) subEl.textContent = `${pName} · ${finish.toUpperCase()}`;
     if (sNameEl) sNameEl.textContent = CARS[carId].name;
-    if (sMetaEl) sMetaEl.textContent = `${pName} · ${finish.toUpperCase()}${ov ? ' (Preview)' : ''}`;
-    if (!force && key === this.previewCarKey) return;
+
+    // Never throw or substitute another car when the requested GLB isn't loaded yet.
+    if (!realCarTemplates[carId]) {
+      const gen = ++this.selectionGen;
+      const pGen = ++this.previewGen;
+      this.previewCarKey = key;
+      const old = this.previewTurntable.getObjectByName('previewCar');
+      if (old) { this.previewTurntable.remove(old); this.disposeObject(old); }
+      this.setPreviewStatus(`Loading ${CARS[carId].name}…`, false);
+      void this.loadCarAsset(carId).then(() => {
+        if (pGen !== this.previewGen) return;
+        if (!realCarTemplates[carId]) {
+          this.setPreviewStatus(`Could not load ${CARS[carId].name}`, true);
+          return;
+        }
+        void gen;
+        this.rebuildMenuPreview(true);
+      });
+      return;
+    }
+
+    if (subEl) { subEl.textContent = `${pName} · ${finish.toUpperCase()}`; subEl.style.color = ''; }
+    if (sMetaEl) { sMetaEl.textContent = `${pName} · ${finish.toUpperCase()}${ov ? ' (Preview)' : ''}`; sMetaEl.style.color = ''; }
+    if (!force && key === this.previewCarKey && this.previewTurntable.getObjectByName('previewCar')) return;
     this.previewCarKey = key;
+    this.previewGen++;
+
     const old = this.previewTurntable.getObjectByName('previewCar');
     if (old) {
       this.previewTurntable.remove(old);
       this.disposeObject(old);
     }
-    const vis = this.makePlayerVisual(CARS[carId], color);
+    const vis = buildGlbCar(carId, color, this.save.wheelStyle, rimCol);
+    if (!vis) {
+      this.setPreviewStatus(`Could not load ${CARS[carId].name}`, true);
+      return;
+    }
     // Apply paint finish visually
     vis.paintMat.clearcoat = finish === 'matte' ? 0.0 : 1.0;
     vis.paintMat.clearcoatRoughness = finish === 'matte' ? 0.85 : finish === 'metallic' ? 0.04 : 0.08;
@@ -1216,8 +1291,25 @@ export class Game {
     vis.group.position.set(0, 0, 0);
     vis.contactShadow.position.y = 0.015;
     this.previewTurntable.add(vis.group);
-    if (this.previewScene && this.envTexByEnv.mountain) {
-      this.previewScene.environment = this.envTexByEnv.mountain;
+
+    // Auto-frame the preview camera from the actual vehicle bounding box so all 4 cars fit cleanly.
+    if (this.previewCam) {
+      vis.group.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(vis.group);
+      const sz = new THREE.Vector3(); box.getSize(sz);
+      const ctr = new THREE.Vector3(); box.getCenter(ctr);
+      const maxDim = Math.max(sz.x, sz.z, 2.5);
+      const dist = maxDim * 1.28;
+      this.previewCam.position.set(0, Math.max(1.55, sz.y * 1.25), dist);
+      this.previewCam.lookAt(0, Math.max(0.45, ctr.y * 0.85), 0);
+    }
+    if (this.previewScene) {
+      const envMap = this.pmremByWeather.forest ?? this.pmremByWeather.night ?? this.envTexByEnv.mountain ?? this.envTexByEnv.city ?? null;
+      if (envMap) this.previewScene.environment = envMap;
+    }
+    // Render an immediate crisp frame so the preview updates instantly when switched.
+    if (this.previewRenderer && this.previewScene && this.previewCam) {
+      this.previewRenderer.render(this.previewScene, this.previewCam);
     }
   }
 
@@ -1225,6 +1317,10 @@ export class Game {
     if (!this.previewReady || (this.screen !== 'menu' && this.screen !== 'store') || !this.previewRenderer || !this.previewScene || !this.previewCam || !this.previewTurntable) return;
     this.previewAngle += dt * 0.42;
     this.previewTurntable.rotation.y = this.previewAngle;
+    // Throttle preview renders to ~30 FPS to cut integrated GPU contention while keeping rotation smooth.
+    this.previewFrameAcc += dt;
+    if (this.previewFrameAcc < 1 / 30) return;
+    this.previewFrameAcc = 0;
     this.previewRenderer.render(this.previewScene, this.previewCam);
   }
 
@@ -1233,10 +1329,33 @@ export class Game {
       this.el('garage-note').textContent = `${CARS[id].name} is locked — finish Level ${CARS[id].unlockLevel} to unlock it.`;
       return;
     }
-    this.save.carId = id; this.saveNow();
-    this.refreshShowcaseCar();
-    this.audio.beep(660, 0.1, 0.08, 'sine');
-    this.renderGarage();
+    const gen = ++this.selectionGen;
+    const prevId = this.save.carId;
+    if (realCarTemplates[id]) {
+      this.save.carId = id; this.saveNow();
+      this.el('garage-note').textContent = '';
+      this.refreshShowcaseCar();
+      this.audio.beep(660, 0.1, 0.08, 'sine');
+      this.renderGarage();
+      return;
+    }
+    this.el('garage-note').textContent = `Loading ${CARS[id].name}…`;
+    this.setPreviewStatus(`Loading ${CARS[id].name}…`, false);
+    void this.loadCarAsset(id).then(() => {
+      // Latest-selection-wins: ignore stale async completions if the player picked another car.
+      if (gen !== this.selectionGen) return;
+      if (!realCarTemplates[id]) {
+        this.save.carId = prevId;
+        this.el('garage-note').textContent = `Could not load ${CARS[id].name}. Kept previous selection.`;
+        this.setPreviewStatus(`Could not load ${CARS[id].name}`, true);
+        return;
+      }
+      this.save.carId = id; this.saveNow();
+      this.el('garage-note').textContent = '';
+      this.refreshShowcaseCar();
+      this.audio.beep(660, 0.1, 0.08, 'sine');
+      this.renderGarage();
+    });
   }
 
   private renderLevels() {
@@ -1700,9 +1819,9 @@ export class Game {
     if (queue.length === 0) return;
     const next = queue[0];
     const run = () => {
-      // Deprioritize background work while a race is loading or car is already cached
-      if (this.raceLoading) {
-        this.scheduleIdleCarPrefetch(queue);
+      // Deprioritize background work while a race is loading or actively running (no mid-race Draco stutter!).
+      if (this.raceLoading || this.mode === 'race') {
+        setTimeout(() => this.scheduleIdleCarPrefetch(queue), 1500);
         return;
       }
       if (realCarTemplates[next]) {
@@ -1934,12 +2053,8 @@ export class Game {
   private makePlayerVisual(spec: CarSpec, color: number): CarVisual {
     const glb = buildGlbCar(spec.id, color, this.save.wheelStyle, this.save.wheelColor);
     if (glb) return glb;
-    // Never substitute an old box-built car: reuse any loaded approved GLB car or raise a clear error
-    for (const id of CAR_ORDER) {
-      const alt = buildGlbCar(id, color, this.save.wheelStyle, this.save.wheelColor);
-      if (alt) return alt;
-    }
-    throw new Error(`[Apex GP] Approved GLB car model missing: ${CAR_GLB_PATHS[spec.id]}`);
+    // STRICT: Never substitute another car model or legacy placeholder.
+    throw new Error(`[Apex GP] Selected GLB car model is not loaded: ${CAR_GLB_PATHS[spec.id]}`);
   }
 
   private makeRacer(name: string, isPlayer: boolean, spec: CarSpec, color: number, css: string, style: DriverStyle | 'player', scene: THREE.Scene): Racer {
