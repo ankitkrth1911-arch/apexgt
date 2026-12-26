@@ -1263,22 +1263,23 @@ export interface ColorGradePreset {
 }
 
 export const COLOR_GRADE_PRESETS: Record<'daylight' | 'overcast' | 'sunset' | 'night' | 'wetNight' | 'cinematic', ColorGradePreset> = {
-  daylight:  { contrast: 1.04, saturation: 1.04, tint: [1.01, 1.0, 0.98],  vignette: 0.16, lift: 0.0 },
-  overcast:  { contrast: 0.96, saturation: 0.90, tint: [0.97, 0.99, 1.03], vignette: 0.20, lift: 0.01 },
-  sunset:    { contrast: 1.06, saturation: 1.10, tint: [1.06, 0.99, 0.92], vignette: 0.22, lift: -0.005 },
-  night:     { contrast: 1.08, saturation: 1.02, tint: [0.94, 0.97, 1.06], vignette: 0.28, lift: -0.012 },
-  wetNight:  { contrast: 1.10, saturation: 1.05, tint: [0.92, 0.98, 1.08], vignette: 0.30, lift: -0.010 },
-  cinematic: { contrast: 1.12, saturation: 1.06, tint: [1.02, 1.0, 0.97],  vignette: 0.34, lift: -0.008 },
+  daylight:  { contrast: 1.03, saturation: 1.03, tint: [1.01, 1.0, 0.99],  vignette: 0.15, lift: 0.0 },
+  overcast:  { contrast: 0.97, saturation: 0.92, tint: [0.97, 0.99, 1.02], vignette: 0.18, lift: 0.008 },
+  sunset:    { contrast: 1.04, saturation: 1.06, tint: [1.04, 0.99, 0.95], vignette: 0.20, lift: -0.002 },
+  night:     { contrast: 1.05, saturation: 1.01, tint: [0.95, 0.98, 1.05], vignette: 0.26, lift: -0.004 },
+  wetNight:  { contrast: 1.07, saturation: 1.04, tint: [0.93, 0.98, 1.07], vignette: 0.28, lift: -0.003 },
+  cinematic: { contrast: 1.09, saturation: 1.05, tint: [1.02, 1.0, 0.98],  vignette: 0.30, lift: -0.004 },
 };
 
 export const SpeedBlurShader = {
   uniforms: {
     tDiffuse: { value: null },
     uStrength: { value: 0.0 },
-    uContrast: { value: 1.04 },
-    uSaturation: { value: 1.04 },
-    uTint: { value: new THREE.Vector3(1.01, 1.0, 0.98) },
-    uVignette: { value: 0.16 },
+    uMenuDof: { value: 0.0 },
+    uContrast: { value: 1.03 },
+    uSaturation: { value: 1.03 },
+    uTint: { value: new THREE.Vector3(1.01, 1.0, 0.99) },
+    uVignette: { value: 0.15 },
     uLift: { value: 0.0 },
     uTime: { value: 0.0 },
     uHazeUv: { value: new THREE.Vector2(0.5, 0.5) },
@@ -1294,6 +1295,7 @@ export const SpeedBlurShader = {
   fragmentShader: `
     uniform sampler2D tDiffuse;
     uniform float uStrength;
+    uniform float uMenuDof;
     uniform float uContrast;
     uniform float uSaturation;
     uniform vec3 uTint;
@@ -1315,16 +1317,16 @@ export const SpeedBlurShader = {
       vec2 dir = uv - vec2(0.5);
       float dist = length(dir);
       vec4 col;
-      if (uStrength <= 0.001) {
+      // Combined speed blur (racing) or subtle edge DOF separation (garage/showroom only!)
+      float eff = max(uStrength * smoothstep(0.18, 0.74, dist), uMenuDof * smoothstep(0.24, 0.80, dist));
+      if (eff <= 0.001) {
         col = texture2D(tDiffuse, uv);
       } else {
-        // Keep center sharp (player car stays crisp!), blur gently toward screen edges
-        float amt = uStrength * smoothstep(0.18, 0.74, dist);
         col = texture2D(tDiffuse, uv) * 0.28;
-        col += texture2D(tDiffuse, uv - dir * amt * 0.035) * 0.22;
-        col += texture2D(tDiffuse, uv - dir * amt * 0.070) * 0.20;
-        col += texture2D(tDiffuse, uv + dir * amt * 0.025) * 0.16;
-        col += texture2D(tDiffuse, uv - dir * amt * 0.105) * 0.14;
+        col += texture2D(tDiffuse, uv - dir * eff * 0.032) * 0.22;
+        col += texture2D(tDiffuse, uv - dir * eff * 0.064) * 0.20;
+        col += texture2D(tDiffuse, uv + dir * eff * 0.022) * 0.16;
+        col += texture2D(tDiffuse, uv - dir * eff * 0.092) * 0.14;
       }
       // Professional color grading: lift, contrast, saturation, color temperature tint
       vec3 rgb = col.rgb + vec3(uLift);

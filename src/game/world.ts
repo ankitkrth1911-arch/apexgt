@@ -325,6 +325,7 @@ export interface TrackData {
   ramp?: { x: number; z: number; y: number; yaw: number };
   groundMesh?: THREE.Mesh; groundMatAO?: THREE.Material; groundMatPlain?: THREE.Material;
   roadMat?: THREE.MeshStandardMaterial;
+  roadWetUniform?: { value: number };
 }
 
 export interface WaterInfo {
@@ -581,6 +582,7 @@ function buildTrackData(env: EnvDef, scene: THREE.Scene): TrackData {
     ribbon(halfWidth + 9.4, -0.05, new THREE.MeshStandardMaterial({ map: gravelPhoto ?? st, bumpMap: gravelPhoto ?? st, bumpScale: 0.6, roughness: 1 }), 'shoulder');
   }
   let roadMatRef: THREE.MeshStandardMaterial | null = null;
+  const roadWetUniform = { value: 0.0 };
   // asphalt road with painted lines baked into the texture
   {
     const rnd = mulberry32(41);
@@ -607,6 +609,29 @@ function buildTrackData(env: EnvDef, scene: THREE.Scene): TrackData {
     if (realTextures.asphalt.normal) { const cl = realTextures.asphalt.normal.clone(); cl.repeat.set(2, 2); cl.wrapS = cl.wrapT = THREE.RepeatWrapping; cl.needsUpdate = true; roadNormal = cl; }
     if (realTextures.asphalt.roughness) { const cl = realTextures.asphalt.roughness.clone(); cl.repeat.set(2, 2); cl.wrapS = cl.wrapT = THREE.RepeatWrapping; cl.needsUpdate = true; roadRough = cl; }
     const roadMat = new THREE.MeshStandardMaterial({ map: roadTex, normalMap: roadNormal, normalScale: new THREE.Vector2(0.18, 0.18), roughnessMap: roadRough, roughness: 1, metalness: 0, envMapIntensity: 0.35 });
+    // Procedural world-space puddle mask: zero extra render pass, crisp dry -> damp -> wet puddle blending!
+    roadMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWetness = roadWetUniform;
+      shader.vertexShader = 'varying vec3 vRoadWPos;\n' + shader.vertexShader.replace(
+        '#include <worldpos_vertex>',
+        '#include <worldpos_vertex>\n  vRoadWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;',
+      );
+      shader.fragmentShader = 'uniform float uWetness;\nvarying vec3 vRoadWPos;\n' + shader.fragmentShader.replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+         if (uWetness > 0.02) {
+           float pN = sin(vRoadWPos.x * 0.19) * cos(vRoadWPos.z * 0.17) + 0.5 * sin((vRoadWPos.x + vRoadWPos.z) * 0.34);
+           float puddle = smoothstep(0.15, 0.72, pN * 0.5 + 0.5) * uWetness;
+           roughnessFactor = mix(roughnessFactor, 0.06, puddle);
+         }`,
+      ).replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+         if (uWetness > 0.02) {
+           diffuseColor.rgb *= mix(1.0, 0.74, uWetness * 0.65);
+         }`,
+      );
+    };
     roadMatRef = roadMat;
     ribbon(halfWidth, 0, roadMat, 'road');
   }
@@ -689,6 +714,7 @@ function buildTrackData(env: EnvDef, scene: THREE.Scene): TrackData {
   td.groundMatAO = groundMatAORef ?? undefined;
   td.groundMatPlain = groundMatPlainRef ?? undefined;
   td.roadMat = roadMatRef ?? undefined;
+  td.roadWetUniform = roadWetUniform;
   if (env.id === 'desert') td.pool = { x: poolX, z: poolZ, floorY: poolFloorY, waterY: poolFloorY + 0.55, r: POOL_R };
   if (env.id === 'desert') {
     const rp = pts[315], rn = nor[315];

@@ -286,6 +286,8 @@ export class Game {
   private playerCubeRT: THREE.WebGLCubeRenderTarget | null = null;
   private playerCubeCam: THREE.CubeCamera | null = null;
   private cubeFrameCounter = 0;
+  private lastCubePos = new THREE.Vector3(1e9, 0, 0);
+  private lastCubeYaw = 0;
   private autoDprAcc = 0;
   private autoDprFrames = 0;
   private particleRate = 1;
@@ -805,6 +807,9 @@ export class Game {
       // Wet asphalt softens micro-aggregate normal so specular puddle reflections read crisply
       ctx.td.roadMat.normalScale.setScalar(lerp(0.22, 0.08, wet));
       ctx.td.roadMat.needsUpdate = true;
+    }
+    if (ctx.td.roadWetUniform) {
+      ctx.td.roadWetUniform.value = p.wetness;
     }
     if (this.blurPass) {
       const gKey = p.id === 'rainy' ? 'wetNight' : p.id === 'night' ? 'night' : p.id === 'sunset' ? 'sunset' : (p.id === 'cloudy' || p.id === 'misty') ? 'overcast' : 'daylight';
@@ -3358,24 +3363,36 @@ export class Game {
         if (ctx.birds && this.save.quality !== 'low') ctx.birds.update(dt, tSec, pCar, pSpeed);
         if (ctx.drifters && this.save.quality !== 'low') ctx.drifters.update(dt, tSec, this.activePreset.wind);
         ctx.rain.update(dt, this.camera.position, this.save.quality === 'low' ? 0 : this.activePreset.rain);
-        // Real-time low-res CubeCamera reflection on player car only (64px, every 18 frames; High/Ultra only!)
-        if (this.mode === 'race' && this.player && (this.save.quality === 'high' || this.save.quality === 'ultra')) {
-          if (!this.playerCubeRT) {
-            this.playerCubeRT = new THREE.WebGLCubeRenderTarget(64, {
+        // Real-time CubeCamera reflection on player car only (tiered & motion-gated!)
+        // Low/Medium: OFF (HDRI PMREM only). High: 64px/18f. Ultra: 128px/12f. Skips updates when stopped.
+        const qCube = this.save.quality;
+        if (this.mode === 'race' && this.player && (qCube === 'high' || qCube === 'ultra')) {
+          const wantSize = qCube === 'ultra' ? 128 : 64;
+          if (!this.playerCubeRT || this.playerCubeRT.width !== wantSize) {
+            this.playerCubeRT?.dispose();
+            this.playerCubeRT = new THREE.WebGLCubeRenderTarget(wantSize, {
               generateMipmaps: true,
               minFilter: THREE.LinearMipmapLinearFilter,
             });
             this.playerCubeCam = new THREE.CubeCamera(1.2, 420, this.playerCubeRT);
+            this.lastCubePos.set(1e9, 0, 0);
           }
-          if (++this.cubeFrameCounter % 18 === 0 && this.playerCubeCam) {
-            const pGroup = this.player.vis.group;
-            this.playerCubeCam.position.set(this.player.pos.x, this.player.pos.y + 1.0, this.player.pos.z);
-            pGroup.visible = false;
-            this.playerCubeCam.update(this.renderer, ctx.scene);
-            pGroup.visible = true;
-            this.player.vis.paintMat.envMap = this.playerCubeRT.texture;
+          const cadence = qCube === 'ultra' ? 12 : 18;
+          if (++this.cubeFrameCounter % cadence === 0 && this.playerCubeCam) {
+            const moved = this.player.pos.distanceToSquared(this.lastCubePos) > 2.25;
+            const turned = Math.abs(wrapAngle(this.player.yaw - this.lastCubeYaw)) > 0.1;
+            if (moved || turned) {
+              this.lastCubePos.copy(this.player.pos);
+              this.lastCubeYaw = this.player.yaw;
+              const pGroup = this.player.vis.group;
+              this.playerCubeCam.position.set(this.player.pos.x, this.player.pos.y + 1.0, this.player.pos.z);
+              pGroup.visible = false;
+              this.playerCubeCam.update(this.renderer, ctx.scene);
+              pGroup.visible = true;
+              this.player.vis.paintMat.envMap = this.playerCubeRT.texture;
+            }
           }
-        } else if (this.player && (this.save.quality === 'low' || this.save.quality === 'medium') && this.player.vis.paintMat.envMap === this.playerCubeRT?.texture) {
+        } else if (this.player && (qCube === 'low' || qCube === 'medium') && this.player.vis.paintMat.envMap === this.playerCubeRT?.texture) {
           this.player.vis.paintMat.envMap = null;
           this.player.vis.paintMat.needsUpdate = true;
         }
@@ -3418,6 +3435,9 @@ export class Game {
         if (this.blurPass) {
           const speedNorm = this.mode === 'race' && this.player ? clamp((pSpeed - 22) / 48, 0, 1) : 0;
           this.blurPass.uniforms.uStrength.value = this.save.quality === 'low' ? 0 : (this.save.quality === 'high' || this.save.quality === 'ultra' ? speedNorm * 0.85 : speedNorm * 0.45);
+          // Subtle cinematic edge depth-of-field ONLY in garage/showroom views (0 during gameplay!)
+          const dofTarget = (this.save.quality !== 'low' && this.mode === 'menu' && this.screen === 'garage') ? 0.55 : 0.0;
+          this.blurPass.uniforms.uMenuDof.value = lerp(this.blurPass.uniforms.uMenuDof.value, dofTarget, 1 - Math.exp(-6 * Math.max(dt, 0.001)));
           this.blurPass.uniforms.uTime.value = tSec;
           // Localized heat haze distortion behind exhausts / hood fire (OFF on Low!)
           const hazeOn = this.save.quality !== 'low' && this.mode === 'race' && this.player && (this.player.nitroActive || this.player.damage > 72);
