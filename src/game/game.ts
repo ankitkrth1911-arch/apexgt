@@ -286,6 +286,8 @@ export class Game {
   private playerCubeRT: THREE.WebGLCubeRenderTarget | null = null;
   private playerCubeCam: THREE.CubeCamera | null = null;
   private cubeFrameCounter = 0;
+  private autoDprAcc = 0;
+  private autoDprFrames = 0;
   private particleRate = 1;
   private composer: EffectComposer | null = null;
   private renderPass: RenderPass | null = null;
@@ -837,12 +839,12 @@ export class Game {
 
   private applyQuality() {
     const q = this.save.quality;
-    this.pixelRatioCap = q === 'low' ? 1 : q === 'medium' ? 1.35 : q === 'ultra' ? Math.min(window.devicePixelRatio || 1, 2.0) : Math.min(window.devicePixelRatio || 1, 1.75);
-    this.particleRate = q === 'low' ? 0.55 : q === 'medium' ? 0.8 : q === 'ultra' ? 1.25 : 1;
+    this.pixelRatioCap = q === 'low' ? 1 : q === 'medium' ? 1.25 : q === 'ultra' ? Math.min(window.devicePixelRatio || 1, 1.75) : Math.min(window.devicePixelRatio || 1, 1.5);
+    this.particleRate = q === 'low' ? 0.5 : q === 'medium' ? 0.75 : q === 'ultra' ? 1.15 : 0.95;
     if (this.bloomPass) { this.bloomPass.enabled = q !== 'low'; this.bloomPass.strength = q === 'medium' ? 0.18 : q === 'ultra' ? 0.36 : 0.28; }
     if (this.blurPass) { this.blurPass.enabled = q !== 'low'; }
     if (this.renderer) {
-      const target = Math.min(this.pixelRatioCap, q === 'low' ? 1 : q === 'ultra' ? 2.0 : 1.6);
+      const target = Math.min(this.pixelRatioCap, q === 'low' ? 1 : q === 'ultra' ? 1.75 : 1.5);
       if (Math.abs(target - this.pixelRatio) > 0.01) { this.pixelRatio = target; this.renderer.setPixelRatio(target); }
       this.onResize();
     }
@@ -1013,6 +1015,18 @@ export class Game {
   private refreshShowcaseCar() {
     if (!this.player || this.mode !== 'menu' || !this.ctx) return;
     const old = this.player;
+    const finish = this.save.cosmetics.finish;
+    // Fast in-place paint/finish update when the car model itself didn't change (0ms, zero stutter!)
+    if (old.spec.id === this.save.carId) {
+      const pm = old.vis.paintMat;
+      pm.color.setHex(this.garageColor);
+      pm.clearcoat = finish === 'matte' ? 0.0 : 1.0;
+      pm.clearcoatRoughness = finish === 'matte' ? 0.85 : finish === 'metallic' ? 0.04 : 0.08;
+      pm.metalness = finish === 'matte' ? 0.12 : finish === 'metallic' ? 0.82 : 0.55;
+      pm.roughness = finish === 'matte' ? 0.68 : finish === 'metallic' ? 0.18 : 0.24;
+      this.rebuildMenuPreview(false);
+      return;
+    }
     const vis = this.makePlayerVisual(CARS[this.save.carId], this.garageColor);
     vis.group.rotation.order = 'YXZ';
     this.ctx.scene.remove(old.vis.group);
@@ -1607,8 +1621,22 @@ export class Game {
     }
     this.rebuildMenuPreview(true);
     if (this.mode === 'menu' && this.ctx) this.applyWeather();
-    // Stage 5: Background-prefetch remaining cars & HDRIs for instant garage/store/rival variety
-    void Promise.all(CAR_ORDER.filter(id => id !== this.save.carId).map(id => this.loadCarAsset(id)));
+    // Stage 5: Background-prefetch remaining cars & HDRIs, then swap ALL home-page background cars to real GLBs!
+    void Promise.all(CAR_ORDER.filter(id => id !== this.save.carId).map(id => this.loadCarAsset(id))).then(() => {
+      if (this.mode !== 'menu' || !this.ctx) return;
+      for (const r of this.racers) {
+        if (r.isPlayer || !realCarTemplates[r.spec.id]) continue;
+        const oldG = r.vis.group;
+        const nv = buildGlbCar(r.spec.id, r.vis.paintMat.color.getHex(), 0, 0x8a8f96);
+        if (!nv) continue;
+        nv.group.position.copy(oldG.position);
+        nv.group.rotation.copy(oldG.rotation);
+        this.ctx.scene.remove(oldG);
+        this.disposeObject(oldG);
+        this.ctx.scene.add(nv.group);
+        r.vis = nv;
+      }
+    });
     void this.prefetchRemainingHdris();
   }
 
@@ -3328,27 +3356,45 @@ export class Game {
         if (ctx.birds && this.save.quality !== 'low') ctx.birds.update(dt, tSec, pCar, pSpeed);
         if (ctx.drifters && this.save.quality !== 'low') ctx.drifters.update(dt, tSec, this.activePreset.wind);
         ctx.rain.update(dt, this.camera.position, this.save.quality === 'low' ? 0 : this.activePreset.rain);
-        // Real-time low-res CubeCamera reflection on player car only (every 6 frames; OFF on Low!)
-        if (this.mode === 'race' && this.player && this.save.quality !== 'low') {
+        // Real-time low-res CubeCamera reflection on player car only (64px, every 18 frames; High/Ultra only!)
+        if (this.mode === 'race' && this.player && (this.save.quality === 'high' || this.save.quality === 'ultra')) {
           if (!this.playerCubeRT) {
-            this.playerCubeRT = new THREE.WebGLCubeRenderTarget(128, {
+            this.playerCubeRT = new THREE.WebGLCubeRenderTarget(64, {
               generateMipmaps: true,
               minFilter: THREE.LinearMipmapLinearFilter,
             });
-            this.playerCubeCam = new THREE.CubeCamera(1.2, 480, this.playerCubeRT);
+            this.playerCubeCam = new THREE.CubeCamera(1.2, 420, this.playerCubeRT);
           }
-          if (++this.cubeFrameCounter % 6 === 0 && this.playerCubeCam) {
+          if (++this.cubeFrameCounter % 18 === 0 && this.playerCubeCam) {
             const pGroup = this.player.vis.group;
             this.playerCubeCam.position.set(this.player.pos.x, this.player.pos.y + 1.0, this.player.pos.z);
             pGroup.visible = false;
             this.playerCubeCam.update(this.renderer, ctx.scene);
             pGroup.visible = true;
             this.player.vis.paintMat.envMap = this.playerCubeRT.texture;
-            this.player.vis.paintMat.needsUpdate = true;
           }
-        } else if (this.player && this.save.quality === 'low' && this.player.vis.paintMat.envMap === this.playerCubeRT?.texture) {
+        } else if (this.player && (this.save.quality === 'low' || this.save.quality === 'medium') && this.player.vis.paintMat.envMap === this.playerCubeRT?.texture) {
           this.player.vis.paintMat.envMap = null;
           this.player.vis.paintMat.needsUpdate = true;
+        }
+        // Automatic dynamic resolution scaling to keep integrated Radeon steady (target ~60 FPS, floor 0.75 DPR)
+        if (this.mode === 'race' && !this.paused && this.renderer) {
+          this.autoDprAcc += dt;
+          this.autoDprFrames++;
+          if (this.autoDprAcc >= 1.5) {
+            const avgFps = this.autoDprFrames / this.autoDprAcc;
+            this.autoDprAcc = 0; this.autoDprFrames = 0;
+            const cur = this.pixelRatio;
+            if (avgFps < 42 && cur > 0.75) {
+              this.pixelRatio = Math.max(0.75, Math.round((cur - 0.15) * 20) / 20);
+              this.renderer.setPixelRatio(this.pixelRatio);
+              this.onResize();
+            } else if (avgFps > 57 && cur < this.pixelRatioCap) {
+              this.pixelRatio = Math.min(this.pixelRatioCap, Math.round((cur + 0.1) * 20) / 20);
+              this.renderer.setPixelRatio(this.pixelRatio);
+              this.onResize();
+            }
+          }
         }
         // God rays: visible ONLY when the sun is in view (and OFF on Low!)
         if (ctx.sunShafts) {
