@@ -1231,11 +1231,15 @@ export function buildCityShowcase(
     red.position.set(2.2, 5.12, 0.15); tl.add(red);
     group.add(tl);
 
-    // concrete bench pad
+    // concrete bench pad + road-edge drainage grate
     const bench = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.45, 2.2), swMat);
     bench.position.set(p.x + nv.x * side * (halfWidth + 7.2), gy + 0.25, p.z + nv.z * side * (halfWidth + 7.2));
     bench.rotation.y = heading[si % pts.length];
     group.add(bench);
+    const drain = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.03, 0.9), new THREE.MeshStandardMaterial({ color: 0x262b33, metalness: 0.65, roughness: 0.55 }));
+    drain.position.set(p.x + nv.x * side * (halfWidth - 0.35), p.y + 0.015, p.z + nv.z * side * (halfWidth - 0.35));
+    drain.rotation.y = heading[si % pts.length];
+    group.add(drain);
   }
 
   return { group, nightMats, beaconMats };

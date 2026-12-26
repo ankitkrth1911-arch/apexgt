@@ -962,6 +962,35 @@ function buildScenery(env: EnvDef, td: TrackData, scene: THREE.Scene, aoDecals: 
       cliff.rotation.y = rnd() * 3;
       scene.add(cliff);
     }
+    // layered distant sunset mesa / canyon horizon rings (zero empty horizon gaps)
+    {
+      const desertRings = [
+        { rIn: 320, rOut: 410, hBase: 16, hAmp: 46, cLow: 0x8d5b34, cHigh: 0xb97b49, segs: 84, seed: 17 },
+        { rIn: 430, rOut: 560, hBase: 28, hAmp: 68, cLow: 0x9b6844, cHigh: 0xd09262, segs: 80, seed: 43 },
+      ];
+      for (const rc of desertRings) {
+        const pos: number[] = []; const col: number[] = []; const idx: number[] = [];
+        const cL = new THREE.Color(rc.cLow), cH = new THREE.Color(rc.cHigh), tmp = new THREE.Color();
+        for (let i = 0; i <= rc.segs; i++) {
+          const a = (i / rc.segs) * Math.PI * 2;
+          const ca = Math.cos(a), sa = Math.sin(a);
+          const n = 0.5 + 0.35 * Math.sin(a * 6 + rc.seed) + 0.25 * Math.sin(a * 13 + rc.seed * 1.4);
+          const peakH = rc.hBase + Math.min(0.88, Math.max(0.08, n)) * rc.hAmp; // flat-topped mesa silhouette
+          pos.push(ca * rc.rIn, -10, sa * rc.rIn, ca * rc.rOut, peakH, sa * rc.rOut, ca * (rc.rOut + 70), -18, sa * (rc.rOut + 70));
+          tmp.copy(cL).lerp(cH, Math.min(1, peakH / (rc.hBase + rc.hAmp)));
+          col.push(cL.r, cL.g, cL.b, tmp.r, tmp.g, tmp.b, cH.r, cH.g, cH.b);
+          if (i < rc.segs) {
+            const b = i * 3;
+            idx.push(b, b + 1, b + 3, b + 1, b + 4, b + 3, b + 1, b + 2, b + 4, b + 2, b + 5, b + 4);
+          }
+        }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+        geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+        geo.setIndex(idx); geo.computeVertexNormals();
+        scene.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96, side: THREE.DoubleSide })));
+      }
+    }
     // route marker posts with reflectors
     const postGeo = new THREE.BoxGeometry(0.16, 1.5, 0.16); postGeo.translate(0, 0.75, 0);
     const postMat = new THREE.MeshStandardMaterial({ color: 0xd8d3c8, roughness: 0.8 });
@@ -1665,6 +1694,10 @@ export interface CarVisual {
   wheelSteer: THREE.Group[]; wheelSpin: THREE.Group[];
   wheelWorld: THREE.Vector3[]; exhaustLocal: THREE.Vector3; hoodLocal: THREE.Vector3;
   tailMat: THREE.MeshStandardMaterial; paintMat: THREE.MeshPhysicalMaterial;
+  headlightMat?: THREE.MeshStandardMaterial;
+  signalMat?: THREE.MeshStandardMaterial;
+  brakeDiscMat?: THREE.MeshStandardMaterial;
+  steeringPivot?: THREE.Group;
   radius: number;
   contactShadow: THREE.Object3D;
   exhaustFlames: THREE.Mesh[]; hoodFlames: THREE.Mesh[];
@@ -2052,10 +2085,14 @@ export function buildHeroCar(color: number, wheelStyle = 0, rimColor = 0xffffff)
   const inner = new THREE.Group(); inner.rotation.x = -Math.PI / 2; offset.add(inner); inner.add(clone);
   let paintMat: THREE.MeshPhysicalMaterial | null = null;
   let tailMat: THREE.MeshStandardMaterial | null = null;
+  let headlightMat: THREE.MeshStandardMaterial | null = null;
+  let signalMat: THREE.MeshStandardMaterial | null = null;
+  let brakeDiscMat: THREE.MeshStandardMaterial | null = null;
   clone.traverse(o => {
     const m = o as THREE.Mesh;
     if (!m.isMesh) return;
     m.castShadow = true;
+    m.receiveShadow = true;
     const mats = Array.isArray(m.material) ? m.material : [m.material];
     const mapped = mats.map(mt => {
       const n = (mt as THREE.MeshStandardMaterial).name || '';
@@ -2063,19 +2100,66 @@ export function buildHeroCar(color: number, wheelStyle = 0, rimColor = 0xffffff)
         if (!paintMat) {
           paintMat = (mt as THREE.MeshPhysicalMaterial).clone();
           paintMat.color = new THREE.Color(color);
-          paintMat.envMapIntensity = 1.3;
+          paintMat.metalness = 0.65;
+          paintMat.roughness = 0.22;
+          paintMat.clearcoat = 1.0;
+          paintMat.clearcoatRoughness = 0.06;
+          paintMat.envMapIntensity = 1.45;
         }
         return paintMat;
       }
+      if (n === 'Glass' || n === 'Mirror') {
+        const gm = (mt as THREE.MeshPhysicalMaterial).clone();
+        gm.roughness = 0.04;
+        gm.envMapIntensity = 1.5;
+        return gm;
+      }
       if (n === 'Brakelight') {
-        if (!tailMat) tailMat = (mt as THREE.MeshStandardMaterial).clone();
+        if (!tailMat) {
+          tailMat = (mt as THREE.MeshStandardMaterial).clone();
+          tailMat.emissive = new THREE.Color(0xff1818);
+          tailMat.emissiveIntensity = 1.0;
+        }
         return tailMat;
+      }
+      if (n === 'Headlight') {
+        if (!headlightMat) {
+          headlightMat = (mt as THREE.MeshStandardMaterial).clone();
+          headlightMat.emissive = new THREE.Color(0xeef5ff);
+          headlightMat.emissiveIntensity = 0.4;
+        }
+        return headlightMat;
+      }
+      if (n === 'Signallight') {
+        if (!signalMat) {
+          signalMat = (mt as THREE.MeshStandardMaterial).clone();
+          signalMat.emissive = new THREE.Color(0xff9a1a);
+          signalMat.emissiveIntensity = 0.0;
+        }
+        return signalMat;
+      }
+      if (n === 'Disc') {
+        if (!brakeDiscMat) {
+          brakeDiscMat = (mt as THREE.MeshStandardMaterial).clone();
+          brakeDiscMat.emissive = new THREE.Color(0xff420a);
+          brakeDiscMat.emissiveIntensity = 0.0;
+          brakeDiscMat.metalness = 0.9;
+          brakeDiscMat.roughness = 0.28;
+        }
+        return brakeDiscMat;
+      }
+      if (n.startsWith('Tireside') || n.startsWith('Tiretread')) {
+        const tm = (mt as THREE.MeshStandardMaterial).clone();
+        tm.roughness = 0.88;
+        tm.metalness = 0.02;
+        return tm;
       }
       if (n.startsWith('Rim')) {
         const rc = (mt as THREE.MeshStandardMaterial).clone();
         rc.color = new THREE.Color(rimColor);
-        rc.roughness = wheelStyle === 1 ? 0.55 : 0.25;
-        rc.envMapIntensity = 1.3;
+        rc.metalness = 0.88;
+        rc.roughness = wheelStyle === 1 ? 0.5 : 0.22;
+        rc.envMapIntensity = 1.4;
         return rc;
       }
       return mt;
@@ -2083,7 +2167,7 @@ export function buildHeroCar(color: number, wheelStyle = 0, rimColor = 0xffffff)
     m.material = Array.isArray(m.material) ? mapped : mapped[0];
   });
   if (!paintMat) return null;
-  if (!tailMat) tailMat = new THREE.MeshStandardMaterial({ color: 0x330000, emissive: 0xff1a1a, emissiveIntensity: 1.4 });
+  if (!tailMat) tailMat = new THREE.MeshStandardMaterial({ color: 0x330000, emissive: 0xff1a1a, emissiveIntensity: 1.2 });
   // merge static bodywork by material (97 source meshes -> ~10) so 8+ clones stay fast;
   // wheel groups and the steering assembly are excluded and kept separate.
   {
@@ -2127,9 +2211,30 @@ export function buildHeroCar(color: number, wheelStyle = 0, rimColor = 0xffffff)
     void toRemove;
   }
   group.updateMatrixWorld(true);
+  // Real steering wheel assembly pivot (rotates smoothly with player steering input!)
+  let steeringPivot: THREE.Group | undefined;
+  {
+    const steerParts: THREE.Object3D[] = [];
+    clone.traverse(o => {
+      if (/^InteriorSteering(Wheel|Emblem|Handle)/.test(o.name)) steerParts.push(o);
+    });
+    if (steerParts.length) {
+      const sb = new THREE.Box3();
+      for (const sp of steerParts) sb.expandByObject(sp);
+      const sc = new THREE.Vector3(); sb.getCenter(sc);
+      const sLocal = body.worldToLocal(sc.clone());
+      steeringPivot = new THREE.Group();
+      steeringPivot.position.copy(sLocal);
+      body.add(steeringPivot);
+      body.updateMatrixWorld(true);
+      for (const sp of steerParts) steeringPivot.attach(sp);
+    }
+  }
   const wheelDefs = [
-    { name: 'WheelFrontL', front: true }, { name: 'WheelFrontR', front: true },
-    { name: 'WheelRearL', front: false }, { name: 'WheelRearR', front: false },
+    { name: 'WheelFrontL', front: true, pad: 'WheelFrontLBrakePad' },
+    { name: 'WheelFrontR', front: true, pad: 'WheelFrontRBrakePad' },
+    { name: 'WheelRearL', front: false, pad: 'WheelRearLBrakePad' },
+    { name: 'WheelRearR', front: false, pad: 'WheelRearRBrakePad' },
   ];
   const wheelSteer: THREE.Group[] = []; const wheelSpin: THREE.Group[] = []; const wheelWorld: THREE.Vector3[] = [];
   for (const wn of wheelDefs) {
@@ -2138,26 +2243,34 @@ export function buildHeroCar(color: number, wheelStyle = 0, rimColor = 0xffffff)
     const wb = new THREE.Box3().setFromObject(node);
     const wc = new THREE.Vector3(); wb.getCenter(wc);
     const local = group.worldToLocal(wc.clone());
-    const pivot = new THREE.Group();
-    pivot.rotation.order = 'YXZ';
-    pivot.position.copy(local);
-    pivot.userData.baseY = local.y;
-    pivot.userData.heroWheel = true;
-    pivot.userData.isFrontSteer = wn.front;
-    group.add(pivot);
+    // Knuckle pivot handles steering + suspension travel (keeps brake caliper STATIONARY!)
+    const knuckle = new THREE.Group();
+    knuckle.rotation.order = 'YXZ';
+    knuckle.position.copy(local);
+    knuckle.userData.baseY = local.y;
+    knuckle.userData.heroWheel = true;
+    knuckle.userData.isFrontSteer = wn.front;
+    group.add(knuckle);
     group.updateMatrixWorld(true);
-    pivot.attach(node);
-    wheelSpin.push(pivot);
-    if (wn.front) wheelSteer.push(pivot);
+    // Spin pivot handles wheel/rim/brake-disc rotation only
+    const spin = new THREE.Group();
+    knuckle.add(spin);
+    group.updateMatrixWorld(true);
+    // Attach stationary brake caliper to knuckle BEFORE attaching wheel assembly to spin
+    const caliper = clone.getObjectByName(wn.pad);
+    if (caliper) knuckle.attach(caliper);
+    spin.attach(node);
+    wheelSpin.push(spin);
+    wheelSteer.push(knuckle);
     wheelWorld.push(new THREE.Vector3(local.x * S, 0.12, local.z * S));
   }
   if (wheelSpin.length !== 4) return null;
   const contactGeo = new THREE.PlaneGeometry(1, 1); contactGeo.rotateX(-Math.PI / 2);
-  const contactMat = new THREE.MeshBasicMaterial({ map: getBlobTexture(), transparent: true, opacity: 0.42, depthWrite: false });
+  const contactMat = new THREE.MeshBasicMaterial({ map: getBlobTexture(), transparent: true, opacity: 0.45, depthWrite: false });
   const contactShadow = new THREE.Group();
-  for (const pv of wheelSpin) {
+  for (const pv of wheelSteer) {
     const patch = new THREE.Mesh(contactGeo, contactMat);
-    patch.scale.set(0.42 / S, 1, 0.78 / S);
+    patch.scale.set(0.46 / S, 1, 0.84 / S);
     patch.position.set(pv.position.x, 0.025 / S, pv.position.z);
     patch.renderOrder = 2;
     contactShadow.add(patch);
@@ -2176,7 +2289,12 @@ export function buildHeroCar(color: number, wheelStyle = 0, rimColor = 0xffffff)
   return {
     group, body, wheelSteer, wheelSpin, wheelWorld,
     exhaustLocal: new THREE.Vector3(0, 0.32, -2.25), hoodLocal: new THREE.Vector3(0, 0.9, 1.15),
-    tailMat: tailMat!, paintMat: paintMat!, radius: 1.15, contactShadow, exhaustFlames, hoodFlames,
+    tailMat: tailMat!, paintMat: paintMat!,
+    headlightMat: headlightMat ?? undefined,
+    signalMat: signalMat ?? undefined,
+    brakeDiscMat: brakeDiscMat ?? undefined,
+    steeringPivot,
+    radius: 1.15, contactShadow, exhaustFlames, hoodFlames,
   };
 }
 

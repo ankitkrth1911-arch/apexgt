@@ -169,7 +169,7 @@ const ACHIEVEMENTS: AchievementDef[] = [
 
 /* ============================== save ============================== */
 
-type Quality = 'low' | 'medium' | 'high';
+type Quality = 'low' | 'medium' | 'high' | 'ultra';
 interface SaveData {
   version: number; unlockedLevel: number;
   completed: Record<number, { stars: number; bestPos: number; bestTime: number }>;
@@ -190,7 +190,7 @@ function loadSave(): SaveData {
     if (!raw) return defaultSave();
     const parsed = JSON.parse(raw) as Partial<SaveData>;
     const d = defaultSave();
-    const quality: Quality = parsed.quality === 'low' || parsed.quality === 'medium' || parsed.quality === 'high' ? parsed.quality : 'high';
+    const quality: Quality = parsed.quality === 'low' || parsed.quality === 'medium' || parsed.quality === 'high' || parsed.quality === 'ultra' ? parsed.quality : 'high';
     const weather: WeatherId = WEATHER_ORDER.includes(parsed.weather as WeatherId) ? (parsed.weather as WeatherId) : 'auto';
     return {
       ...d, ...parsed, quality, weather,
@@ -308,6 +308,9 @@ export class Game {
   private keys = new Set<string>();
   private touch = { left: false, right: false, gas: false, brake: false, hb: false, nitro: false };
   private cameraMode = 0;
+  private headlightMode: 0 | 1 | 2 = 1; // 0 = Off, 1 = Low Beam, 2 = High Beam
+  private hazardOn = false;
+  private brakeHeat = 0;
   private camPos = new THREE.Vector3(0, 6, -14);
   private camInit = false;
   private fov = 62;
@@ -469,8 +472,8 @@ export class Game {
         <div class="menu-foot">
           <div>Progress saves automatically in this browser.</div>
           <div class="controls-hint">
-            <span><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> / Arrows drive</span>
-            <span><kbd>Space</kbd> handbrake</span><span><kbd>Shift</kbd> nitro</span><span><kbd>Esc</kbd> pause</span>
+            <span><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> drive</span>
+            <span><kbd>Space</kbd> drift</span><span><kbd>Shift</kbd> nitro</span><span><kbd>C</kbd> cam</span><span><kbd>L</kbd> lights</span><span><kbd>H</kbd> hazard</span><span><kbd>Esc</kbd> pause</span>
           </div>
         </div>
       </div>
@@ -528,7 +531,9 @@ export class Game {
             <tr><td><kbd>A</kbd> <kbd>D</kbd> <kbd>&larr;</kbd> <kbd>&rarr;</kbd></td><td>Steer</td></tr>
             <tr><td><kbd>Space</kbd></td><td>Handbrake — break the rear loose to drift. Drifting refills nitro.</td></tr>
             <tr><td><kbd>Shift</kbd></td><td>Nitro boost (drains the nitro meter)</td></tr>
-            <tr><td><kbd>C</kbd></td><td>Cycle chase / far / hood camera</td></tr>
+            <tr><td><kbd>C</kbd></td><td>Cycle chase / far / hood / cockpit camera</td></tr>
+            <tr><td><kbd>L</kbd></td><td>Cycle headlights (Off / Low Beam / High Beam)</td></tr>
+            <tr><td><kbd>H</kbd></td><td>Toggle hazard lights</td></tr>
             <tr><td><kbd>R</kbd></td><td>Reset car to the track (small damage penalty)</td></tr>
             <tr><td><kbd>T</kbd></td><td>Instantly restart the race</td></tr>
             <tr><td><kbd>Esc</kbd> / <kbd>P</kbd></td><td>Pause</td></tr>
@@ -541,6 +546,7 @@ export class Game {
       <div id="screen-pause" class="screen hidden">
         <div class="center-wrap"><div class="dialog panel">
           <h2>Paused</h2><div class="sub" id="pause-sub">Race suspended</div>
+          <div id="pause-stats" style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:14px 0 18px;padding:10px 12px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);border-radius:10px;text-align:center;font-family:Rajdhani,sans-serif"></div>
           <div class="btn-col">
             <button class="menu-btn primary" id="btn-resume">Resume</button>
             <button class="menu-btn" id="btn-restart">Restart Race</button>
@@ -567,12 +573,34 @@ export class Game {
       </div>
 
       <div id="toasts"></div>
-      <div id="loading" class="hidden"><div class="spin"></div><p id="loading-text">Building track</p></div>
+      <div id="loading" class="hidden">
+        <div class="spin"></div>
+        <p id="loading-text">Initializing APEX GP</p>
+        <div style="width:min(320px,78vw);height:5px;background:rgba(255,255,255,.12);border-radius:999px;overflow:hidden;margin-top:10px">
+          <div id="loading-bar" style="width:0%;height:100%;background:linear-gradient(90deg,#ff6a26,#ffb347);transition:width .18s ease"></div>
+        </div>
+        <div id="loading-pct" style="font-family:Rajdhani,sans-serif;font-size:13px;letter-spacing:.12em;color:#93a7bd;margin-top:6px">0%</div>
+      </div>
     </div>`;
   }
 
   private el(id: string): HTMLElement { return this.root.querySelector(`#${id}`)!; }
-  private showLoading(txt: string) { this.el('loading-text').textContent = txt; this.el('loading').classList.remove('hidden'); }
+  private showLoading(txt: string, pct = 10) {
+    this.el('loading-text').textContent = txt;
+    const bar = this.root.querySelector('#loading-bar') as HTMLElement | null;
+    const pc = this.root.querySelector('#loading-pct') as HTMLElement | null;
+    if (bar) bar.style.width = `${Math.round(clamp(pct, 0, 100))}%`;
+    if (pc) pc.textContent = `${Math.round(clamp(pct, 0, 100))}%`;
+    this.el('loading').classList.remove('hidden');
+  }
+  private setLoadingProgress(txt: string, pct: number) {
+    const t = this.root.querySelector('#loading-text');
+    const bar = this.root.querySelector('#loading-bar') as HTMLElement | null;
+    const pc = this.root.querySelector('#loading-pct') as HTMLElement | null;
+    if (t) t.textContent = txt;
+    if (bar) bar.style.width = `${Math.round(clamp(pct, 0, 100))}%`;
+    if (pc) pc.textContent = `${Math.round(clamp(pct, 0, 100))}%`;
+  }
   private hideLoading() { this.el('loading').classList.add('hidden'); }
   private async nextFrame() { await new Promise(r => setTimeout(r, 40)); }
 
@@ -720,28 +748,29 @@ export class Game {
   }
 
   private cycleQuality() {
-    const order: Quality[] = ['high', 'medium', 'low'];
+    const order: Quality[] = ['ultra', 'high', 'medium', 'low'];
     const next = order[(order.indexOf(this.save.quality) + 1) % order.length];
     this.save.quality = next;
     this.saveNow();
     this.applyQuality();
-    this.toast(`Graphics: ${next[0].toUpperCase() + next.slice(1)}`, next === 'low' ? 'Reflections, AO, blur and bloom off' : next === 'medium' ? 'Balanced quality' : 'Full quality');
+    const desc = next === 'low' ? 'Reflections, AO, blur and bloom off' : next === 'medium' ? 'Balanced quality' : next === 'ultra' ? '4K shadows, max reflections & FX' : 'Full quality';
+    this.toast(`Graphics: ${next[0].toUpperCase() + next.slice(1)}`, desc);
   }
 
   private applyQuality() {
     const q = this.save.quality;
-    this.pixelRatioCap = q === 'low' ? 1 : q === 'medium' ? 1.35 : Math.min(window.devicePixelRatio || 1, 1.75);
-    this.particleRate = q === 'low' ? 0.55 : q === 'medium' ? 0.8 : 1;
-    if (this.bloomPass) { this.bloomPass.enabled = q !== 'low'; this.bloomPass.strength = q === 'medium' ? 0.2 : 0.34; }
+    this.pixelRatioCap = q === 'low' ? 1 : q === 'medium' ? 1.35 : q === 'ultra' ? Math.min(window.devicePixelRatio || 1, 2.0) : Math.min(window.devicePixelRatio || 1, 1.75);
+    this.particleRate = q === 'low' ? 0.55 : q === 'medium' ? 0.8 : q === 'ultra' ? 1.25 : 1;
+    if (this.bloomPass) { this.bloomPass.enabled = q !== 'low'; this.bloomPass.strength = q === 'medium' ? 0.2 : q === 'ultra' ? 0.4 : 0.34; }
     if (this.blurPass) { this.blurPass.enabled = q !== 'low'; }
     if (this.renderer) {
-      const target = Math.min(this.pixelRatioCap, q === 'low' ? 1 : 1.6);
+      const target = Math.min(this.pixelRatioCap, q === 'low' ? 1 : q === 'ultra' ? 2.0 : 1.6);
       if (Math.abs(target - this.pixelRatio) > 0.01) { this.pixelRatio = target; this.renderer.setPixelRatio(target); }
       this.onResize();
     }
     const ctx = this.ctx;
     if (ctx) {
-      const sh = q === 'low' ? 1024 : 2048;
+      const sh = q === 'low' ? 1024 : q === 'ultra' ? 4096 : 2048;
       if (ctx.sun.shadow.mapSize.x !== sh) {
         ctx.sun.shadow.mapSize.set(sh, sh);
         ctx.sun.shadow.map?.dispose();
@@ -779,10 +808,16 @@ export class Game {
   }
 
   private cycleCamera() {
-    this.cameraMode = (this.cameraMode + 1) % 3;
-    const names = ['Chase Camera', 'Far Chase Camera', 'Hood Camera'];
+    this.cameraMode = (this.cameraMode + 1) % 4;
+    const names = ['Chase Camera', 'Far Chase Camera', 'Hood Camera', 'Cockpit Camera'];
     this.showMessage(names[this.cameraMode], '', 1.1);
     this.camInit = false;
+  }
+
+  private cycleHeadlights() {
+    this.headlightMode = ((this.headlightMode + 1) % 3) as 0 | 1 | 2;
+    const labels = ['Headlights: Off', 'Headlights: Low Beam', 'Headlights: High Beam'];
+    this.showMessage(labels[this.headlightMode], '', 1.1);
   }
 
   private bindKeys() {
@@ -797,6 +832,8 @@ export class Game {
         }
         if (e.code === 'KeyM') this.toggleMute();
         if (e.code === 'KeyC' && this.mode === 'race') this.cycleCamera();
+        if (e.code === 'KeyL' && this.mode === 'race') this.cycleHeadlights();
+        if (e.code === 'KeyH' && this.mode === 'race') { this.hazardOn = !this.hazardOn; this.showMessage(this.hazardOn ? 'HAZARDS: ON' : 'HAZARDS: OFF', '', 1.0); }
         if (e.code === 'KeyR' && this.mode === 'race' && this.raceState === 'running' && !this.paused) this.respawnPlayer();
         if (e.code === 'KeyT' && this.mode === 'race' && this.raceCfg && !this.paused) void this.startRace(this.raceCfg.n);
         if (e.code === 'Enter') {
@@ -1176,14 +1213,104 @@ export class Game {
     return ctx;
   }
 
-  private async init() {
-    this.showLoading('Loading assets');
-    await this.preloadRealAssets();
-    await this.loadMenuScene(this.previewLevel, true);
+  private sharedDraco: DRACOLoader | null = null;
+  private sharedKtx2: KTX2Loader | null = null;
+  private envAssetsLoaded: Partial<Record<EnvId, boolean>> = {};
+  private carAssetLoaded = false;
+  private destroyedShown = false;
+
+  private getDraco(): DRACOLoader {
+    if (!this.sharedDraco) {
+      this.sharedDraco = new DRACOLoader();
+      this.sharedDraco.setDecoderPath('/draco/');
+    }
+    return this.sharedDraco;
   }
 
-  /** Loads downloaded CC0 PBR textures + scanned rocks when present; harmless procedural fallbacks otherwise. */
-  private async preloadRealAssets() {
+  private getKtx2(): KTX2Loader {
+    if (!this.sharedKtx2) {
+      this.sharedKtx2 = new KTX2Loader();
+      this.sharedKtx2.setTranscoderPath('/basis/');
+      this.sharedKtx2.detectSupport(this.renderer);
+    }
+    return this.sharedKtx2;
+  }
+
+  private async init() {
+    // Stage 1/2: Show interactive Main Menu IMMEDIATELY without blocking on 3D assets!
+    await this.loadMenuScene(this.previewLevel, true);
+    // Stage 3: Load selected hero car + current track assets progressively in the background
+    void this.progressiveStartupLoad();
+  }
+
+  private async progressiveStartupLoad() {
+    const startEnv = levelConfig(this.previewLevel).track;
+    // Load hero car & active map HDRI in parallel
+    await Promise.all([
+      this.loadCarAsset(),
+      this.ensureEnvAssets(startEnv),
+    ]);
+    // Hot-swap the player preview car on the menu once the real glTF model finishes decoding
+    if (this.mode === 'menu' && this.player && this.ctx && realCarTemplate.scene) {
+      const prev = this.player;
+      const oldGroup = prev.vis.group;
+      const newVis = this.makePlayerVisual(prev.spec, this.save.color);
+      newVis.group.position.copy(oldGroup.position);
+      newVis.group.rotation.copy(oldGroup.rotation);
+      this.ctx.scene.remove(oldGroup);
+      this.ctx.scene.add(newVis.group);
+      prev.vis = newVis;
+    }
+    if (this.mode === 'menu' && this.ctx) this.applyWeather();
+    // Stage 5: Background-prefetch remaining HDRIs so weather switching is instant
+    void this.prefetchRemainingHdris();
+  }
+
+  private async loadCarAsset() {
+    if (this.carAssetLoaded || realCarTemplate.scene) return;
+    this.carAssetLoaded = true;
+    try {
+      const gl = new GLTFLoader();
+      gl.setDRACOLoader(this.getDraco());
+      gl.setKTX2Loader(this.getKtx2());
+      const g = await gl.loadAsync('/assets/models/car-concept/CarConcept.gltf');
+      realCarTemplate.scene = g.scene;
+    } catch {
+      console.warn('[Apex GP] Real car model missing (/assets/models/car-concept/CarConcept.gltf) — procedural Falcon GT used.');
+    }
+  }
+
+  private async loadHdriOnce(key: 'forest' | 'cloudy' | 'sunset' | 'night', url: string) {
+    if (this.pmremByWeather[key]) return;
+    try {
+      const rg = new HDRLoader();
+      const tex = await rg.loadAsync(url);
+      tex.mapping = THREE.EquirectangularReflectionMapping;
+      const pm = new THREE.PMREMGenerator(this.renderer);
+      const baked = pm.fromEquirectangular(tex).texture;
+      pm.dispose();
+      // Single PMREM bake reused everywhere (fixes duplicate GPU bake bug!)
+      this.pmremByWeather[key] = baked;
+      if (key === 'forest') { this.hdriTex = tex; this.envTexByEnv.mountain = baked; }
+      if (key === 'sunset') this.envTexByEnv.desert = baked;
+      if (key === 'night') this.envTexByEnv.city = baked;
+    } catch {
+      console.warn(`[Apex GP] HDRI missing (${url}) — procedural sky used.`);
+    }
+  }
+
+  private async prefetchRemainingHdris() {
+    await Promise.all([
+      this.loadHdriOnce('forest', '/assets/hdri/forest.hdr'),
+      this.loadHdriOnce('cloudy', '/assets/hdri/cloudy.hdr'),
+      this.loadHdriOnce('sunset', '/assets/hdri/sunset.hdr'),
+      this.loadHdriOnce('night', '/assets/hdri/night.hdr'),
+    ]);
+  }
+
+  /** Loads ONLY the textures, models, and HDRI required for the selected track — in parallel! */
+  private async ensureEnvAssets(envId: EnvId, onProgress?: (stage: string, pct: number) => void) {
+    if (this.envAssetsLoaded[envId]) { onProgress?.('Ready', 100); return; }
     const tl = new THREE.TextureLoader();
     const loadTex = (url: string, srgb: boolean) => new Promise<THREE.Texture | null>((res) => {
       tl.load(url, t => {
@@ -1194,125 +1321,94 @@ export class Game {
       }, undefined, () => res(null));
     });
     const B = '/assets/textures/';
-    const [fgC, fgN, fgR, asN, asR, bkC, bkN, bkR, grC, concC, concN, concR, dirtC, cliffC, facC] = await Promise.all([
-      loadTex(`${B}forest-ground/Grass001_1K-JPG_Color.jpg`, true),
-      loadTex(`${B}forest-ground/Grass001_1K-JPG_NormalGL.jpg`, false),
-      loadTex(`${B}forest-ground/Grass001_1K-JPG_Roughness.jpg`, false),
-      loadTex(`${B}asphalt/Asphalt001_1K-JPG_NormalGL.jpg`, false),
-      loadTex(`${B}asphalt/Asphalt001_1K-JPG_Roughness.jpg`, false),
-      loadTex(`${B}bark/Bark002_1K-JPG_Color.jpg`, true),
-      loadTex(`${B}bark/Bark002_1K-JPG_NormalGL.jpg`, false),
-      loadTex(`${B}bark/Bark002_1K-JPG_Roughness.jpg`, false),
-      loadTex(`${B}gravel/Gravel001_1K-JPG_Color.jpg`, true),
-      loadTex(`${B}concrete/Concrete034_1K-JPG_Color.jpg`, true),
-      loadTex(`${B}concrete/Concrete034_1K-JPG_NormalGL.jpg`, false),
-      loadTex(`${B}concrete/Concrete034_1K-JPG_Roughness.jpg`, false),
-      loadTex(`${B}forest-dirt/Ground037_1K-JPG_Color.jpg`, true),
-      loadTex(`${B}cliff/Rock028_1K-JPG_Color.jpg`, true),
-      loadTex(`${B}facade/Facade001_1K-JPG_Color.jpg`, true),
-    ]);
-    realTextures.forestGround = { color: fgC ?? undefined, normal: fgN ?? undefined, roughness: fgR ?? undefined };
-    realTextures.asphalt = { normal: asN ?? undefined, roughness: asR ?? undefined };
-    for (const t of [bkC, bkN, bkR]) t?.repeat.set(2, 2);
-    realTextures.bark = { color: bkC ?? undefined, normal: bkN ?? undefined, roughness: bkR ?? undefined };
-    realTextures.gravel = { color: grC ?? undefined };
-    realTextures.concrete = { color: concC ?? undefined, normal: concN ?? undefined, roughness: concR ?? undefined };
-    realTextures.forestDirt = { color: dirtC ?? undefined };
-    realTextures.cliff = { color: cliffC ?? undefined };
-    realTextures.facade = { color: facC ?? undefined };
-    if (!realTextures.forestGround.color) {
-      console.warn('[Apex GP] Real PBR textures not found under /assets/textures/ — procedural canvas textures are being used instead. See docs/ASSETS_TO_DOWNLOAD.md.');
-    }
     const gltfLoader = new GLTFLoader();
-    const loadRock = async (url: string): Promise<THREE.Object3D> => {
-      const g = await gltfLoader.loadAsync(url);
-      const root = g.scene;
-      const box = new THREE.Box3().setFromObject(root);
-      const size = new THREE.Vector3(); box.getSize(size);
-      const center = new THREE.Vector3(); box.getCenter(center);
-      const wrap = new THREE.Group();
-      root.position.set(-center.x, -box.min.y, -center.z);
-      wrap.add(root);
-      const maxDim = Math.max(size.x, size.y, size.z) || 1;
-      wrap.scale.setScalar(2 / maxDim);
-      return wrap;
-    };
-    try {
-      realRockTemplates.rock07 = await loadRock('/assets/models/rock_07/rock_07_1k.gltf');
-    } catch {
-      console.warn('[Apex GP] Scanned rock asset missing: rock_07 (/assets/models/rock_07/rock_07_1k.gltf). See docs/ASSETS_TO_DOWNLOAD.md — procedural rocks are being used instead.');
+    gltfLoader.setDRACOLoader(this.getDraco());
+
+    const tasks: Promise<void>[] = [];
+    // Shared asphalt PBR maps
+    if (!realTextures.asphalt.normal) {
+      tasks.push(Promise.all([
+        loadTex(`${B}asphalt/Asphalt001_1K-JPG_NormalGL.jpg`, false),
+        loadTex(`${B}asphalt/Asphalt001_1K-JPG_Roughness.jpg`, false),
+      ]).then(([n, r]) => { realTextures.asphalt = { normal: n ?? undefined, roughness: r ?? undefined }; }));
     }
-    try {
-      realRockTemplates.stone01 = await loadRock('/assets/models/stone_01/stone_01_1k.gltf');
-    } catch {
-      console.warn('[Apex GP] Scanned rock asset missing: stone_01 (/assets/models/stone_01/stone_01_1k.gltf). See docs/ASSETS_TO_DOWNLOAD.md — procedural rocks are being used instead.');
-    }
-    // real glTF hero car (Khronos CarConcept, CC-BY-4.0) — Draco + KTX2 variant
-    try {
-      const draco = new DRACOLoader();
-      draco.setDecoderPath('/draco/');
-      const ktx2 = new KTX2Loader();
-      ktx2.setTranscoderPath('/basis/');
-      ktx2.detectSupport(this.renderer);
-      const gl = new GLTFLoader();
-      gl.setDRACOLoader(draco);
-      gl.setKTX2Loader(ktx2);
-      const g = await gl.loadAsync('/assets/models/car-concept/CarConcept.gltf');
-      realCarTemplate.scene = g.scene;
-    } catch {
-      console.warn('[Apex GP] Real car model missing: Khronos CarConcept (/assets/models/car-concept/CarConcept.gltf). See docs/ASSETS_TO_DOWNLOAD.md — procedural Falcon GT is being used instead.');
-    }
-    // optional decimated scanned tree (none shipped yet — cone pines remain placeholders)
-    try {
-      const gl = new GLTFLoader();
-      const g = await gl.loadAsync('/assets/models/pine-tree.glb');
-      const root = g.scene;
-      const box = new THREE.Box3().setFromObject(root);
-      const tsize = new THREE.Vector3(); box.getSize(tsize);
-      const tcenter = new THREE.Vector3(); box.getCenter(tcenter);
-      const wrap = new THREE.Group();
-      root.position.set(-tcenter.x, -box.min.y, -tcenter.z);
-      wrap.add(root);
-      wrap.scale.setScalar(1 / Math.max(tsize.y, 0.001)); // unit height
-      realTreeTemplate.scene = wrap;
-    } catch {
-      console.warn('[Apex GP] Real tree asset missing: decimated scanned pine (/assets/models/pine-tree.glb). See docs/ASSETS_TO_DOWNLOAD.md — procedural cone pines are being used instead.');
-    }
-    // Poly Haven CC0 bush & fern models
-    try {
-      const g = await gltfLoader.loadAsync('/assets/models/bush/anthurium_botany_01_1k.gltf');
-      realBushTemplate.scene = g.scene;
-    } catch {
-      console.warn('[Apex GP] Bush asset missing (/assets/models/bush/anthurium_botany_01_1k.gltf).');
-    }
-    try {
-      const g = await gltfLoader.loadAsync('/assets/models/fern/fern_02_1k.gltf');
-      realFernTemplate.scene = g.scene;
-    } catch {
-      console.warn('[Apex GP] Fern asset missing (/assets/models/fern/fern_02_1k.gltf).');
-    }
-    // HDRI skies (Poly Haven, CC0) — image-based lighting for forest / cloudy / sunset / night
-    const rg = new HDRLoader();
-    const pm = new THREE.PMREMGenerator(this.renderer);
-    const loadHdri = async (key: 'forest' | 'cloudy' | 'sunset' | 'night', url: string) => {
-      try {
-        const tex = await rg.loadAsync(url);
-        tex.mapping = THREE.EquirectangularReflectionMapping;
-        if (key === 'forest') { this.hdriTex = tex; this.envTexByEnv.mountain = pm.fromEquirectangular(tex).texture; }
-        if (key === 'sunset') this.envTexByEnv.desert = pm.fromEquirectangular(tex).texture;
-        if (key === 'night') this.envTexByEnv.city = pm.fromEquirectangular(tex).texture;
-        this.pmremByWeather[key] = pm.fromEquirectangular(tex).texture;
-      } catch {
-        console.warn(`[Apex GP] HDRI missing (${url}). See docs/ASSETS_TO_DOWNLOAD.md — generated gradient sky is used instead.`);
+    if (envId === 'city') {
+      onProgress?.('Loading city textures', 35);
+      if (!realTextures.concrete.color) {
+        tasks.push(Promise.all([
+          loadTex(`${B}concrete/Concrete034_1K-JPG_Color.jpg`, true),
+          loadTex(`${B}concrete/Concrete034_1K-JPG_NormalGL.jpg`, false),
+          loadTex(`${B}concrete/Concrete034_1K-JPG_Roughness.jpg`, false),
+          loadTex(`${B}facade/Facade001_1K-JPG_Color.jpg`, true),
+        ]).then(([c, n, r, f]) => {
+          realTextures.concrete = { color: c ?? undefined, normal: n ?? undefined, roughness: r ?? undefined };
+          realTextures.facade = { color: f ?? undefined };
+        }));
       }
-    };
-    await Promise.all([
-      loadHdri('forest', '/assets/hdri/forest.hdr'),
-      loadHdri('cloudy', '/assets/hdri/cloudy.hdr'),
-      loadHdri('sunset', '/assets/hdri/sunset.hdr'),
-      loadHdri('night', '/assets/hdri/night.hdr'),
-    ]);
-    pm.dispose();
+      tasks.push(this.loadHdriOnce('night', '/assets/hdri/night.hdr'));
+    } else if (envId === 'desert') {
+      onProgress?.('Loading desert lighting', 45);
+      tasks.push(this.loadHdriOnce('sunset', '/assets/hdri/sunset.hdr'));
+    } else {
+      onProgress?.('Loading forest textures & foliage', 30);
+      if (!realTextures.forestGround.color) {
+        tasks.push(Promise.all([
+          loadTex(`${B}forest-ground/Grass001_1K-JPG_Color.jpg`, true),
+          loadTex(`${B}forest-ground/Grass001_1K-JPG_NormalGL.jpg`, false),
+          loadTex(`${B}forest-ground/Grass001_1K-JPG_Roughness.jpg`, false),
+          loadTex(`${B}bark/Bark002_1K-JPG_Color.jpg`, true),
+          loadTex(`${B}bark/Bark002_1K-JPG_NormalGL.jpg`, false),
+          loadTex(`${B}bark/Bark002_1K-JPG_Roughness.jpg`, false),
+          loadTex(`${B}gravel/Gravel001_1K-JPG_Color.jpg`, true),
+          loadTex(`${B}cliff/Rock028_1K-JPG_Color.jpg`, true),
+        ]).then(([fgC, fgN, fgR, bkC, bkN, bkR, grC, clC]) => {
+          realTextures.forestGround = { color: fgC ?? undefined, normal: fgN ?? undefined, roughness: fgR ?? undefined };
+          for (const t of [bkC, bkN, bkR]) t?.repeat.set(2, 2);
+          realTextures.bark = { color: bkC ?? undefined, normal: bkN ?? undefined, roughness: bkR ?? undefined };
+          realTextures.gravel = { color: grC ?? undefined };
+          realTextures.cliff = { color: clC ?? undefined };
+        }));
+      }
+      const loadRock = async (url: string): Promise<THREE.Object3D> => {
+        const g = await gltfLoader.loadAsync(url);
+        const root = g.scene;
+        const box = new THREE.Box3().setFromObject(root);
+        const size = new THREE.Vector3(); box.getSize(size);
+        const center = new THREE.Vector3(); box.getCenter(center);
+        const wrap = new THREE.Group();
+        root.position.set(-center.x, -box.min.y, -center.z);
+        wrap.add(root);
+        wrap.scale.setScalar(2 / (Math.max(size.x, size.y, size.z) || 1));
+        return wrap;
+      };
+      if (!realRockTemplates.rock07) tasks.push(loadRock('/assets/models/rock_07/rock_07_1k.gltf').then(r => { realRockTemplates.rock07 = r; }).catch(() => {}));
+      if (!realRockTemplates.stone01) tasks.push(loadRock('/assets/models/stone_01/stone_01_1k.gltf').then(r => { realRockTemplates.stone01 = r; }).catch(() => {}));
+      if (!realTreeTemplate.scene) {
+        tasks.push(gltfLoader.loadAsync('/assets/models/pine-tree.glb').then(g => {
+          const root = g.scene;
+          const box = new THREE.Box3().setFromObject(root);
+          const tsize = new THREE.Vector3(); box.getSize(tsize);
+          const tcenter = new THREE.Vector3(); box.getCenter(tcenter);
+          const wrap = new THREE.Group();
+          root.position.set(-tcenter.x, -box.min.y, -tcenter.z);
+          wrap.add(root);
+          wrap.scale.setScalar(1 / Math.max(tsize.y, 0.001));
+          realTreeTemplate.scene = wrap;
+        }).catch(() => { console.warn('[Apex GP] pine-tree.glb missing — procedural pines used.'); }));
+      }
+      if (!realBushTemplate.scene) tasks.push(gltfLoader.loadAsync('/assets/models/bush/anthurium_botany_01_1k.gltf').then(g => { realBushTemplate.scene = g.scene; }).catch(() => {}));
+      if (!realFernTemplate.scene) tasks.push(gltfLoader.loadAsync('/assets/models/fern/fern_02_1k.gltf').then(g => { realFernTemplate.scene = g.scene; }).catch(() => {}));
+      tasks.push(this.loadHdriOnce('forest', '/assets/hdri/forest.hdr'));
+    }
+
+    let done = 0;
+    const total = Math.max(1, tasks.length);
+    await Promise.all(tasks.map(t => t.finally(() => {
+      done++;
+      onProgress?.(`Loading ${ENVS[envId].name} assets`, 20 + (done / total) * 60);
+    })));
+    this.envAssetsLoaded[envId] = true;
+    onProgress?.('Preparing racing environment', 85);
   }
 
   private async loadMenuScene(level: number, first = false) {
@@ -1403,7 +1499,12 @@ export class Game {
   private async startRace(level: number) {
     const cfg = levelConfig(level);
     this.audio.init();
-    this.showLoading(`Building ${ENVS[cfg.track].name}`);
+    this.showLoading(`Preparing ${ENVS[cfg.track].name}`, 12);
+    await Promise.all([
+      this.loadCarAsset(),
+      this.ensureEnvAssets(cfg.track, (stage, pct) => this.setLoadingProgress(stage, pct)),
+    ]);
+    this.setLoadingProgress('Building track & physics', 90);
     await this.nextFrame();
     this.teardownScene();
     const ctx = this.setupSceneContext(level);
@@ -1413,6 +1514,7 @@ export class Game {
     this.countdownT = 3.2; this.lastBeep = 99;
     this.raceTime = 0; this.paused = false;
     this.resultsDone = false; this.finishDelay = 0;
+    this.destroyedShown = false;
     this.newAchievements = []; this.newUnlockNotes = [];
     this.stDriftScore = 0; this.stNitroTime = 0; this.stOvertakes = 0; this.stTopSpeed = 0;
     this.stCleanLaps = 0; this.stJumps = 0; this.stuckPlayerT = 0; this.lastGear = '';
@@ -2311,27 +2413,67 @@ export class Game {
       : Math.sin(t * 13 + r.seed) * 0.006 * clamp(Math.abs(r.vf) / 40, 0, 1);
     r.vis.body.rotation.x = r.bodyPitch;
     r.vis.body.position.y = bob;
-    // wheels
+    // wheels (spin pivot rotates rim+tyre+disc; knuckle steers & handles suspension with stationary caliper!)
     const radii = [r.spec.wheelFr, r.spec.wheelFr, r.spec.wheelRr, r.spec.wheelRr];
     r.vis.wheelSpin.forEach((w, i) => {
       w.rotation.x += (r.vf / Math.max(0.2, radii[i])) * dt;
       if (w.userData.heroWheel && !w.userData.isFrontSteer) {
         const baseY = (w.userData.baseY as number) ?? 0.34;
         const bump = !r.onRoad
-          ? Math.sin(t * 23 + r.seed + i * 1.7) * 0.05 * clamp(Math.abs(r.vf) / 18, 0, 1.4)
-          : Math.sin(t * 9 + r.seed + i * 2.1) * 0.008 * clamp(Math.abs(r.vf) / 30, 0, 1);
+          ? Math.sin(t * 23 + r.seed + i * 1.7) * 0.045 * clamp(Math.abs(r.vf) / 18, 0, 1.4)
+          : Math.sin(t * 9 + r.seed + i * 2.1) * 0.006 * clamp(Math.abs(r.vf) / 30, 0, 1);
         w.position.y = baseY + bump;
       }
     });
-    r.vis.wheelSteer.forEach((w, i) => {
-      w.rotation.y = r.steerAngle;
-      const baseY = (w.userData.baseY as number) ?? 0.34;
+    // Physics-driven suspension travel (longitudinal dive/squat + lateral load transfer + surface bump)
+    r.vis.wheelSteer.forEach((knuckle, i) => {
+      const isFront = knuckle.userData.isFrontSteer !== false;
+      if (isFront) knuckle.rotation.y = r.steerAngle;
+      const baseY = (knuckle.userData.baseY as number) ?? 0.34;
+      const sideSign = (i % 2 === 0 ? 1 : -1); // L vs R
+      const frontSign = isFront ? 1 : -1;
+      const diveLoad = clamp(-r.longAccel * 0.0022 * frontSign, -0.04, 0.04);
+      const rollLoad = clamp(r.yawRate * r.vf * 0.0014 * sideSign, -0.035, 0.035);
       const bump = !r.onRoad
-        ? Math.sin(t * 23 + r.seed + i * 1.7) * 0.05 * clamp(Math.abs(r.vf) / 18, 0, 1.4)
-        : Math.sin(t * 9 + r.seed + i * 2.1) * 0.008 * clamp(Math.abs(r.vf) / 30, 0, 1);
-      w.position.y = baseY + bump;
+        ? Math.sin(t * 23 + r.seed + i * 1.7) * 0.042 * clamp(Math.abs(r.vf) / 18, 0, 1.4)
+        : Math.sin(t * 9 + r.seed + i * 2.1) * 0.005 * clamp(Math.abs(r.vf) / 30, 0, 1);
+      knuckle.position.y = baseY + diveLoad + rollLoad + bump;
     });
-    r.vis.tailMat.emissiveIntensity = 1.3 + r.brakeVis * 2.2;
+    // Real steering wheel animation synced with steer input
+    if (r.vis.steeringPivot) {
+      r.vis.steeringPivot.rotation.z = lerp(r.vis.steeringPivot.rotation.z, r.steerAngle * 2.2, 1 - Math.exp(-12 * Math.max(dt, 0.001)));
+    }
+    // Tail / brake / reverse illumination
+    const isReversing = r.vf < -0.5;
+    r.vis.tailMat.emissive.setHex(isReversing ? 0xeef5ff : 0xff1818);
+    r.vis.tailMat.emissiveIntensity = isReversing ? 2.4 : (1.1 + r.brakeVis * 2.8);
+    // Hero car headlights (smooth LED ramp-up, low/high beam), turn/hazard signals, thermal brake disc glow
+    if (r.isPlayer) {
+      const targetHL = this.headlightMode === 2 ? 3.8 : this.headlightMode === 1 ? 1.85 : 0.0;
+      if (r.vis.headlightMat) {
+        r.vis.headlightMat.emissiveIntensity = lerp(r.vis.headlightMat.emissiveIntensity, targetHL, 1 - Math.exp(-8 * Math.max(dt, 0.001)));
+      }
+      const spotBase = this.headlightMode === 2 ? 520 : this.headlightMode === 1 ? Math.max(180, this.activePreset.headlight) : 0;
+      const spotDist = this.headlightMode === 2 ? 220 : 135;
+      r.vis.group.traverse(o => {
+        if ((o as THREE.SpotLight).isSpotLight) {
+          const sl = o as THREE.SpotLight;
+          sl.intensity = lerp(sl.intensity, spotBase, 1 - Math.exp(-7 * Math.max(dt, 0.001)));
+          sl.distance = spotDist;
+        }
+      });
+      if (r.vis.signalMat) {
+        const blink = Math.sin(t * 7.2) > 0;
+        const activeSig = this.hazardOn || (Math.abs(r.steerAngle) > 0.28 && Math.abs(r.vf) > 8);
+        r.vis.signalMat.emissiveIntensity = activeSig && blink ? 2.6 : 0.0;
+      }
+      // Thermal brake disc glow under sustained hard braking
+      if (r.input.brake > 0 && r.vf > 12) this.brakeHeat = Math.min(1, this.brakeHeat + dt * 0.65);
+      else this.brakeHeat = Math.max(0, this.brakeHeat - dt * 0.28);
+      if (r.vis.brakeDiscMat) {
+        r.vis.brakeDiscMat.emissiveIntensity = Math.pow(this.brakeHeat, 1.8) * 2.4;
+      }
+    }
     // nitro exhaust flames + damage fire (layered shader cones, flicker-scaled)
     r.vis.exhaustFlames.forEach((m, i) => {
       m.visible = r.nitroActive;
@@ -2371,6 +2513,19 @@ export class Game {
     const speedAbs = Math.abs(r.vf);
     const rearL = r.vis.wheelWorld[2], rearR = r.vis.wheelWorld[3];
     const pr = this.particleRate;
+    // wet-road misty water spray kicked up behind tyres in rain/wet conditions
+    if (this.activePreset.wetness > 0.25 && r.onRoad && speedAbs > 10 && Math.random() < this.activePreset.wetness * 0.72 * pr) {
+      const src = Math.random() < 0.5 ? rearL : rearR;
+      this.localToWorld(r, src.x, 0.16, src.z, this.t1);
+      this.t2.set(-r.vel.x * 0.28 + (Math.random() - 0.5) * 1.4, 0.9 + Math.random() * 1.1, -r.vel.z * 0.28 + (Math.random() - 0.5) * 1.4);
+      smoke.spawn({ pos: this.t1, vel: this.t2, life: 0.45 + Math.random() * 0.35, size: 0.55 + Math.random() * 0.35, sizeEnd: 2.3, color: new THREE.Color(0xcad8e6), alpha: 0.22 * this.activePreset.wetness, gravity: 1.8, drag: 1.9 });
+    }
+    // dark rising smoke plume when engine is burning (damage > 72)
+    if (r.damage > 72 && Math.random() < 0.55 * pr) {
+      this.localToWorld(r, r.vis.hoodLocal.x, r.vis.hoodLocal.y + 0.15, r.vis.hoodLocal.z, this.t1);
+      this.t2.set(-r.vel.x * 0.15 + (Math.random() - 0.5) * 1.1, 2.4 + Math.random() * 1.8, -r.vel.z * 0.15 + (Math.random() - 0.5) * 1.1);
+      smoke.spawn({ pos: this.t1, vel: this.t2, life: 1.1 + Math.random() * 0.8, size: 0.65 + Math.random() * 0.45, sizeEnd: 2.8, color: new THREE.Color(Math.random() > 0.35 ? 0x262626 : 0x525252), alpha: 0.58, gravity: -0.9, drag: 1.2 });
+    }
     // tyre smoke when drifting
     if (r.drifting) {
       r.smokeAcc += dt * 46 * pr;
@@ -2557,7 +2712,18 @@ export class Game {
     if (this.mode !== 'race' || this.screen === 'results') return;
     this.paused = true;
     this.screen = 'pause';
-    if (this.raceCfg) this.el('pause-sub').textContent = `${this.raceCfg.name} · Level ${this.raceCfg.n} · ${fmtTime(this.raceTime)}`;
+    if (this.raceCfg) this.el('pause-sub').textContent = `${this.raceCfg.name} · Level ${this.raceCfg.n} · ${this.player?.spec.name ?? ''}`;
+    const ps = this.root.querySelector('#pause-stats');
+    if (ps && this.player && this.raceCfg) {
+      const dmg = Math.round(clamp(this.player.damage, 0, 100));
+      const dmgCol = dmg >= 75 ? '#ff5555' : dmg >= 40 ? '#ffb247' : '#3ddc84';
+      const lap = Math.min(this.raceCfg.laps, this.player.lapsDone + 1);
+      ps.innerHTML = `
+        <div><div style="font-size:10px;letter-spacing:.1em;color:#8fa3b8">POS</div><div style="font-size:20px;font-weight:700">${this.player.position}<small style="font-size:12px;color:#8fa3b8">/${this.racers.length}</small></div></div>
+        <div><div style="font-size:10px;letter-spacing:.1em;color:#8fa3b8">LAP</div><div style="font-size:20px;font-weight:700">${lap}<small style="font-size:12px;color:#8fa3b8">/${this.raceCfg.laps}</small></div></div>
+        <div><div style="font-size:10px;letter-spacing:.1em;color:#8fa3b8">TIME</div><div style="font-size:20px;font-weight:700">${fmtTime(this.raceTime)}</div></div>
+        <div><div style="font-size:10px;letter-spacing:.1em;color:#8fa3b8">DMG</div><div style="font-size:20px;font-weight:700;color:${dmgCol}">${dmg}%</div></div>`;
+    }
     this.audio.update(0, 0, 0, false);
     this.refreshVisibility();
   }
@@ -2655,7 +2821,14 @@ export class Game {
     const p = this.player; if (!p) return;
     const sin = Math.sin(p.yaw), cos = Math.cos(p.yaw);
     const speedAbs = Math.abs(p.vf);
-    if (this.cameraMode === 2) {
+    if (this.cameraMode === 3) {
+      // Cockpit camera inside the hero cabin facing the animated steering wheel & road ahead
+      this.localToWorld(p, 0.34, 1.06, -0.05, this.t1);
+      const shake = this.computeShake(speedAbs, p).multiplyScalar(0.45);
+      this.camera.position.copy(this.t1).add(shake);
+      this.camera.lookAt(this.t1.x + sin * 26, this.t1.y - 0.55, this.t1.z + cos * 26);
+      this.camPos.copy(this.camera.position);
+    } else if (this.cameraMode === 2) {
       this.localToWorld(p, 0.42, 1.12, 0.25, this.t1);
       const shake = this.computeShake(speedAbs, p);
       this.camera.position.copy(this.t1).add(shake);
@@ -2856,6 +3029,44 @@ export class Game {
               this.tracks.update(dt);
             }
             this.computePositions();
+            // 100% damage destruction event: fiery burst, smoke, camera shake, clean restart prompt (progress preserved!)
+            if (pl.damage >= 100 && !this.destroyedShown && this.raceState === 'running') {
+              this.destroyedShown = true;
+              pl.vf = 0; pl.vr = 0;
+              this.shakeKick = Math.max(this.shakeKick, 1.8);
+              this.audio.crash(16);
+              if (this.sparks) {
+                for (let k = 0; k < 28; k++) {
+                  const a = Math.random() * Math.PI * 2;
+                  const sp = 6 + Math.random() * 14;
+                  this.sparks.spawn({
+                    pos: pl.pos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 1.4, 0.9, (Math.random() - 0.5) * 1.8)),
+                    vel: new THREE.Vector3(Math.cos(a) * sp, 4 + Math.random() * 10, Math.sin(a) * sp),
+                    life: 0.45 + Math.random() * 0.45,
+                    size: 0.25 + Math.random() * 0.3,
+                    sizeEnd: 0.05,
+                    color: new THREE.Color(k % 2 === 0 ? 0xff9b26 : 0xffe87a),
+                    alpha: 1,
+                    gravity: 16,
+                  });
+                }
+              }
+              if (this.smoke) {
+                for (let k = 0; k < 18; k++) {
+                  this.smoke.spawn({
+                    pos: pl.pos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 1.8, 0.8 + Math.random() * 0.5, (Math.random() - 0.5) * 2.2)),
+                    vel: new THREE.Vector3((Math.random() - 0.5) * 3, 2.5 + Math.random() * 4, (Math.random() - 0.5) * 3),
+                    life: 1.6 + Math.random() * 1.4,
+                    size: 1.2 + Math.random() * 1.1,
+                    sizeEnd: 3.4,
+                    color: new THREE.Color(k % 3 === 0 ? 0x222222 : 0x454545),
+                    alpha: 0.78,
+                    gravity: -1.2,
+                  });
+                }
+              }
+              this.showMessage('VEHICLE DESTROYED', 'Press T to restart · R to recover (progress saved)', 5.0);
+            }
             if (this.raceState === 'finished') {
               this.finishDelay -= dt;
               if (this.finishDelay <= 0 && !this.resultsDone) this.finalizeResults();
