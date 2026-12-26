@@ -176,6 +176,7 @@ interface SaveData {
   achievements: string[]; carId: CarId; color: number; level: number; muted: boolean;
   quality: Quality;
   weather: WeatherId;
+  speedUnit: 'kmh' | 'mph';
   coins: number; ownedParts: Record<string, number>; build: Record<string, number>;
   ownedCars: CarId[]; ownedCosmetics: string[]; cosmetics: CosmeticsSave;
   wheelStyle: number; wheelColor: number; claimedTasks: string[]; tutorialDone: boolean;
@@ -185,7 +186,7 @@ const SAVE_KEY = 'apex-gp-save-v1';
 function defaultSave(): SaveData {
   return {
     version: 1, unlockedLevel: 1, completed: {}, achievements: [], carId: 'sports', color: PAINTS[0].color,
-    level: 1, muted: false, quality: 'high', weather: 'auto', coins: 600, ownedParts: {}, build: {},
+    level: 1, muted: false, quality: 'high', weather: 'auto', speedUnit: 'kmh', coins: 600, ownedParts: {}, build: {},
     ownedCars: ['sports'], ownedCosmetics: [], cosmetics: { ...DEFAULT_COSMETICS },
     wheelStyle: 0, wheelColor: 0xffffff, claimedTasks: [], tutorialDone: false,
     stats: { wins: 0, races: 0, topSpeed: 0, maxDrift: 0, driftScore: 0, jumps: 0, cleanLaps: 0 },
@@ -203,8 +204,9 @@ function loadSave(): SaveData {
     const defaultOwnedCars = CAR_ORDER.filter(id => CARS[id].unlockLevel <= Math.max(0, ul - 1));
     const ownedCars = Array.from(new Set([...defaultOwnedCars, ...(Array.isArray(parsed.ownedCars) ? parsed.ownedCars : [])])) as CarId[];
     if (!ownedCars.includes('sports')) ownedCars.unshift('sports');
+    const speedUnit: 'kmh' | 'mph' = parsed.speedUnit === 'mph' ? 'mph' : 'kmh';
     return {
-      ...d, ...parsed, quality, weather,
+      ...d, ...parsed, quality, weather, speedUnit,
       completed: parsed.completed ?? {}, achievements: parsed.achievements ?? [],
       coins: typeof parsed.coins === 'number' && Number.isFinite(parsed.coins) ? Math.max(0, Math.floor(parsed.coins)) : 600,
       ownedParts: parsed.ownedParts ?? {}, build: parsed.build ?? {},
@@ -465,9 +467,9 @@ export class Game {
           <div class="meter" id="nitro-meter"><div class="meter-lab"><span>Nitro [Shift]</span><b id="nitro-val">55%</b></div><div class="meter-track"><div class="meter-fill" id="nitro-fill"></div></div></div>
         </div>
         <div class="hud-br">
-          <div><span class="speed-num" id="hud-speed">0</span> <span class="speed-unit">KM/H</span></div>
+          <div><span class="speed-num" id="hud-speed">0</span> <span class="speed-unit" id="hud-unit" style="cursor:pointer" title="Toggle KM/H or MPH (U)">KM/H</span></div>
           <div class="rpmbar"><i id="hud-rpm"></i></div>
-          <div class="gear">GEAR <b id="hud-gear">N</b></div>
+          <div class="gear">GEAR <b id="hud-gear">N</b> · <span id="hud-cond" style="font-size:11px;letter-spacing:.08em;color:#93a7bd">SUNNY · LOW</span></div>
         </div>
         <div id="drift-banner"><div class="d1">DRIFT</div><div class="d2" id="drift-score">0</div></div>
         <div id="wrongway" class="hidden">WRONG WAY</div>
@@ -738,6 +740,11 @@ export class Game {
     click('btn-quality-pause', () => this.cycleQuality());
     click('btn-sound', () => this.toggleMute());
     click('btn-cam', () => this.cycleCamera());
+    click('hud-unit', () => {
+      this.save.speedUnit = this.save.speedUnit === 'kmh' ? 'mph' : 'kmh';
+      this.saveNow();
+      this.updateHUD();
+    });
     this.root.querySelectorAll('[data-back]').forEach(b => b.addEventListener('click', () => { this.audio.init(); this.showScreen('menu'); }));
     // touch controls
     this.root.querySelectorAll<HTMLElement>('.tbtn').forEach(btn => {
@@ -927,6 +934,11 @@ export class Game {
         if (e.code === 'KeyK' && this.mode === 'race') {
           this.audio.beep(this.save.cosmetics.horn || 440, 0.22, 0.14, 'sawtooth');
           this.audio.beep((this.save.cosmetics.horn || 440) * 1.25, 0.22, 0.1, 'triangle');
+        }
+        if (e.code === 'KeyU' && this.mode === 'race') {
+          this.save.speedUnit = this.save.speedUnit === 'kmh' ? 'mph' : 'kmh';
+          this.saveNow();
+          this.updateHUD();
         }
         if (e.code === 'KeyR' && this.mode === 'race' && this.raceState === 'running' && !this.paused) this.respawnPlayer();
         if (e.code === 'KeyT' && this.mode === 'race' && this.raceCfg && !this.paused) void this.startRace(this.raceCfg.n);
@@ -3059,7 +3071,15 @@ export class Game {
     this.el('hud-best').textContent = fmtTime(p.bestLap);
     this.el('hud-last').textContent = fmtTime(p.lastLap);
     const kmh = Math.abs(p.vf) * 3.6;
-    this.el('hud-speed').textContent = String(Math.round(kmh));
+    const isMph = this.save.speedUnit === 'mph';
+    this.el('hud-speed').textContent = String(Math.round(isMph ? kmh * 0.621371 : kmh));
+    const unitEl = this.root.querySelector('#hud-unit');
+    if (unitEl) unitEl.textContent = isMph ? 'MPH' : 'KM/H';
+    const condEl = this.root.querySelector('#hud-cond');
+    if (condEl) {
+      const hl = this.headlightMode === 2 ? 'HIGH' : this.headlightMode === 1 ? 'LOW' : 'OFF';
+      condEl.textContent = `${this.activePreset.label.toUpperCase()} · ${hl}`;
+    }
     const gearBand = 34;
     const gear = p.vf < -0.5 ? 'R' : kmh < 2 ? 'N' : String(clamp(Math.floor(kmh / gearBand) + 1, 1, 6));
     this.el('hud-gear').textContent = gear;
