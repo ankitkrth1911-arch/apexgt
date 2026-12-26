@@ -1320,11 +1320,19 @@ export function buildCityShowcase(
     red.position.set(2.2, 5.12, 0.15); tl.add(red);
     group.add(tl);
 
-    // concrete bench pad + road-edge drainage grate
+    // concrete bench pad + urban planter with greenery + road-edge drainage grate
     const bench = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.45, 2.2), swMat);
     bench.position.set(p.x + nv.x * side * (halfWidth + 7.2), gy + 0.25, p.z + nv.z * side * (halfWidth + 7.2));
     bench.rotation.y = heading[si % pts.length];
     group.add(bench);
+    const planter = new THREE.Group();
+    planter.position.set(p.x + nv.x * side * (halfWidth + 7.2), gy, p.z + nv.z * side * (halfWidth + 7.2));
+    planter.rotation.y = heading[si % pts.length];
+    const pot = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.55, 0.85), swMat);
+    pot.position.set(0, 0.27, 2.1); planter.add(pot);
+    const shrub = new THREE.Mesh(new THREE.IcosahedronGeometry(0.5, 1), new THREE.MeshStandardMaterial({ color: 0x2d5432, roughness: 0.95 }));
+    shrub.scale.set(1.0, 0.85, 1.0); shrub.position.set(0, 0.85, 2.1); planter.add(shrub);
+    group.add(planter);
     const drain = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.03, 0.9), new THREE.MeshStandardMaterial({ color: 0x262b33, metalness: 0.65, roughness: 0.55 }));
     drain.position.set(p.x + nv.x * side * (halfWidth - 0.35), p.y + 0.015, p.z + nv.z * side * (halfWidth - 0.35));
     drain.rotation.y = heading[si % pts.length];

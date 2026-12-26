@@ -969,8 +969,9 @@ function buildScenery(env: EnvDef, td: TrackData, scene: THREE.Scene, aoDecals: 
     cacti.count = placed; cacti.castShadow = true; scene.add(cacti);
     // dry scrub
     const scrubGeo = new THREE.ConeGeometry(0.9, 0.8, 7); scrubGeo.translate(0, 0.35, 0);
-    const scrubMat = new THREE.MeshStandardMaterial({ color: 0x8a7340, roughness: 1 });
+    const scrubMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 });
     const NS = 160; const scrub = new THREE.InstancedMesh(scrubGeo, scrubMat, NS);
+    const sc = new THREE.Color();
     placed = 0; guard = 0;
     while (placed < NS && guard++ < 3000) {
       const a = rnd() * Math.PI * 2, rad = rr2(rnd, 12, 300);
@@ -978,9 +979,15 @@ function buildScenery(env: EnvDef, td: TrackData, scene: THREE.Scene, aoDecals: 
       if (distToTrack(x, z) < 12) continue;
       dummy.position.set(x, td.groundHeightAt(x, z) - 0.1, z); dummy.rotation.set(0, rnd() * 3, 0);
       const s = 0.6 + rnd() * 1.4; dummy.scale.set(s, s, s); dummy.updateMatrix();
-      scrub.setMatrixAt(placed++, dummy.matrix);
+      scrub.setMatrixAt(placed, dummy.matrix);
+      // Warm sage / dry ochre / straw desert shrub tint variation
+      sc.setHSL(0.11 + rnd() * 0.11, 0.28 + rnd() * 0.2, 0.34 + rnd() * 0.18);
+      scrub.setColorAt(placed, sc);
+      placed++;
     }
-    scrub.count = placed; scene.add(scrub);
+    scrub.count = placed;
+    if (scrub.instanceColor) scrub.instanceColor.needsUpdate = true;
+    scene.add(scrub);
     // distant cliffs with sedimentary strata banding
     for (let i = 0; i < 10; i++) {
       const a = (i / 10) * Math.PI * 2 + rnd() * 0.45, rad = 320 + rnd() * 95;
@@ -1259,25 +1266,45 @@ function buildScenery(env: EnvDef, td: TrackData, scene: THREE.Scene, aoDecals: 
       const p1 = new THREE.PlaneGeometry(1.15, 0.75); p1.translate(0, 0.36, 0);
       const p2 = p1.clone(); p2.rotateY(Math.PI / 2);
       const cardGeo = mergeGeometries([p1, p2])!;
-      const cardMat = new THREE.MeshStandardMaterial({ map: grassTex2, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 1 });
-      const NG = 420;
-      const cards = new THREE.InstancedMesh(cardGeo, cardMat, NG);
+      const grassMat = new THREE.MeshStandardMaterial({ map: grassTex2, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 1 });
+      const grassSway = { value: 0 };
+      if (extra.forestExtras) extra.forestExtras.swayUniforms.push(grassSway);
+      grassMat.onBeforeCompile = (shader) => {
+        shader.uniforms.uGrassTime = grassSway;
+        shader.vertexShader = 'uniform float uGrassTime;\n' + shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+           float gTip = clamp(position.y / 0.72, 0.0, 1.0);
+           transformed.x += sin(uGrassTime * 2.2 + instanceMatrix[3].x * 0.25 + instanceMatrix[3].z * 0.18) * 0.14 * gTip;
+           transformed.z += cos(uGrassTime * 1.7 + instanceMatrix[3].z * 0.22) * 0.08 * gTip;`,
+        );
+      };
+      const NG = 640;
+      const cards = new THREE.InstancedMesh(cardGeo, grassMat, NG);
+      const gc = new THREE.Color();
       let placedG = 0, guardG = 0;
-      while (placedG < NG && guardG++ < 4000) {
+      while (placedG < NG && guardG++ < 5200) {
         const si = Math.floor(rnd() * td.count);
         const p = td.pts[si], nv = td.nor[si];
         const side = rnd() < 0.5 ? -1 : 1;
-        const off = side * (8.6 + rnd() * 17);
+        const off = side * (8.6 + rnd() * 20);
         const x = p.x + nv.x * off, z = p.z + nv.z * off;
         if (distToTrack(x, z) < 8.4) continue;
-        const s = 0.7 + rnd() * 1.1;
+        const s = 0.65 + rnd() * 1.25;
         dummy.position.set(x, td.groundHeightAt(x, z) - 0.03, z);
         dummy.rotation.set(0, rnd() * 3, 0);
-        dummy.scale.set(s, s, s);
+        dummy.scale.set(s, s * (0.75 + rnd() * 0.6), s);
         dummy.updateMatrix();
-        cards.setMatrixAt(placedG++, dummy.matrix);
+        cards.setMatrixAt(placedG, dummy.matrix);
+        // Natural multi-shade green, olive, and sun-dried meadow variation
+        const gHue = rnd() > 0.8 ? 0.14 + rnd() * 0.05 : 0.24 + rnd() * 0.09;
+        gc.setHSL(gHue, 0.34 + rnd() * 0.24, 0.36 + rnd() * 0.22);
+        cards.setColorAt(placedG, gc);
+        placedG++;
       }
-      cards.count = placedG; cards.receiveShadow = true;
+      cards.count = placedG;
+      if (cards.instanceColor) cards.instanceColor.needsUpdate = true;
+      cards.receiveShadow = true;
       scene.add(cards);
     }
     // chevron warning signs on the outside of tight corners
