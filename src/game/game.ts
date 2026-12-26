@@ -398,7 +398,7 @@ export class Game {
     this.camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.1, 2600);
     this.camera.position.set(0, 6, -16);
     this.renderPass = new RenderPass(new THREE.Scene(), this.camera);
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.28, 0.38, 0.94);
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.24, 0.32, 0.98);
     this.blurPass = new ShaderPass(SpeedBlurShader);
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(this.renderPass);

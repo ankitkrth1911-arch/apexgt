@@ -498,7 +498,7 @@ function buildTrackData(env: EnvDef, scene: THREE.Scene): TrackData {
       const x = -GSIZE / 2 + (ix / GSEG) * GSIZE, z = -GSIZE / 2 + (iz / GSEG) * GSIZE;
       const hgt = heights[iz * ROW + ix];
       posArr[vi * 3] = x; posArr[vi * 3 + 1] = hgt; posArr[vi * 3 + 2] = z;
-      uvArr[vi * 2] = x / 17; uvArr[vi * 2 + 1] = z / 17;
+      uvArr[vi * 2] = x / 9.5; uvArr[vi * 2 + 1] = z / 9.5;
       const hE = hIdx(ix + 1, iz), hW = hIdx(ix - 1, iz), hN = hIdx(ix, iz + 1), hS = hIdx(ix, iz - 1);
       const slope = Math.hypot((hE - hW) / (2 * CELL), (hN - hS) / (2 * CELL));
       const hollow = clamp(((hE + hW + hN + hS) / 4 - hgt) * 0.4, 0, 1);
@@ -536,7 +536,7 @@ function buildTrackData(env: EnvDef, scene: THREE.Scene): TrackData {
     g.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
     g.setIndex(idxArr); g.computeVertexNormals();
     const nScale = env.id === 'desert' ? 0.55 : env.id === 'mountain' ? 0.4 : 0.22;
-    const photoGround = env.id === 'mountain' ? realTextures.forestGround : {};
+    const photoGround = env.id === 'mountain' ? realTextures.forestGround : env.id === 'city' ? realTextures.concrete : {};
     const usePhotoGround = !!photoGround.color;
     const matAO = usePhotoGround
       ? new THREE.MeshStandardMaterial({ map: photoGround.color, normalMap: photoGround.normal ?? gNormal, normalScale: new THREE.Vector2(0.55, 0.55), roughnessMap: photoGround.roughness ?? gRough, roughness: 1, metalness: 0, vertexColors: true })
@@ -577,7 +577,7 @@ function buildTrackData(env: EnvDef, scene: THREE.Scene): TrackData {
     const base = env.id === 'desert' ? '#b98955' : env.id === 'mountain' ? '#5d5a4e' : '#2c2f34';
     const st = canvasTex(128, 128, (c, w, h) => { c.fillStyle = base; c.fillRect(0, 0, w, h); noiseOver(c, w, h, 2200, rnd, 0.22); });
     const gravelPhoto = env.id === 'mountain' ? realTextures.gravel.color?.clone() : undefined;
-    if (gravelPhoto) { gravelPhoto.repeat.set(6, 1); gravelPhoto.wrapS = gravelPhoto.wrapT = THREE.RepeatWrapping; gravelPhoto.needsUpdate = true; }
+    if (gravelPhoto) { gravelPhoto.repeat.set(4, 2); gravelPhoto.wrapS = gravelPhoto.wrapT = THREE.RepeatWrapping; gravelPhoto.needsUpdate = true; }
     ribbon(halfWidth + 9.4, -0.05, new THREE.MeshStandardMaterial({ map: gravelPhoto ?? st, bumpMap: gravelPhoto ?? st, bumpScale: 0.6, roughness: 1 }), 'shoulder');
   }
   let roadMatRef: THREE.MeshStandardMaterial | null = null;
@@ -604,8 +604,8 @@ function buildTrackData(env: EnvDef, scene: THREE.Scene): TrackData {
       for (let i = 0; i < 260; i++) { c.fillStyle = `rgba(205,205,205,${0.06 + rnd() * 0.1})`; c.beginPath(); c.ellipse(rnd() * w, rnd() * h, 6 + rnd() * 26, 4 + rnd() * 14, rnd() * 3, 0, 7); c.fill(); }
       noiseOver(c, w, h, 1600, rnd, 0.06);
     }, true, false);
-    if (realTextures.asphalt.normal) { const cl = realTextures.asphalt.normal.clone(); cl.repeat.set(3, 1); cl.wrapS = cl.wrapT = THREE.RepeatWrapping; cl.needsUpdate = true; roadNormal = cl; }
-    if (realTextures.asphalt.roughness) { const cl = realTextures.asphalt.roughness.clone(); cl.repeat.set(3, 1); cl.wrapS = cl.wrapT = THREE.RepeatWrapping; cl.needsUpdate = true; roadRough = cl; }
+    if (realTextures.asphalt.normal) { const cl = realTextures.asphalt.normal.clone(); cl.repeat.set(2, 2); cl.wrapS = cl.wrapT = THREE.RepeatWrapping; cl.needsUpdate = true; roadNormal = cl; }
+    if (realTextures.asphalt.roughness) { const cl = realTextures.asphalt.roughness.clone(); cl.repeat.set(2, 2); cl.wrapS = cl.wrapT = THREE.RepeatWrapping; cl.needsUpdate = true; roadRough = cl; }
     const roadMat = new THREE.MeshStandardMaterial({ map: roadTex, normalMap: roadNormal, normalScale: new THREE.Vector2(0.18, 0.18), roughnessMap: roadRough, roughness: 1, metalness: 0, envMapIntensity: 0.35 });
     roadMatRef = roadMat;
     ribbon(halfWidth, 0, roadMat, 'road');
