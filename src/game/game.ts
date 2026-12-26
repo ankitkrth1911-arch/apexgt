@@ -673,7 +673,7 @@ export class Game {
     if (pc) pc.textContent = `${Math.round(clamp(pct, 0, 100))}%`;
   }
   private hideLoading() { this.el('loading').classList.add('hidden'); }
-  private async nextFrame() { await new Promise(r => setTimeout(r, 40)); }
+  private async nextFrame() { await new Promise<void>(r => requestAnimationFrame(() => r())); }
 
   private saveNow() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(this.save)); } catch { /* ignore */ } }
 
@@ -856,6 +856,14 @@ export class Game {
     }
     // Keep scene.environment bound across quality changes to prevent 50s PBR shader recompilation!
     const pm = p.hdriKey ? this.pmremByWeather[p.hdriKey] : undefined;
+    if (!pm && p.hdriKey) {
+      const k = p.hdriKey;
+      void this.loadHdriOnce(k, `/assets/hdri/${k}.hdr`).then(() => {
+        if (this.ctx && this.activePreset.hdriKey === k && this.pmremByWeather[k]) {
+          this.ctx.scene.environment = this.pmremByWeather[k]!;
+        }
+      });
+    }
     const targetEnv = pm ?? this.envTexByEnv[ctx.env.id] ?? null;
     if (ctx.scene.environment !== targetEnv && targetEnv) ctx.scene.environment = targetEnv;
     (ctx.scene as any).environmentIntensity = this.save.quality === 'low' ? 0.14 : p.envIntensity;
@@ -1645,6 +1653,11 @@ export class Game {
   }
 
   private sharedDraco: DRACOLoader | null = null;
+  private sharedGltf: GLTFLoader | null = null;
+  private sharedHdr: HDRLoader | null = null;
+  private carLoadPromises: Partial<Record<CarId, Promise<void>>> = {};
+  private hdriLoadPromises: Partial<Record<'forest' | 'cloudy' | 'sunset' | 'night', Promise<void>>> = {};
+  private envLoadPromises: Partial<Record<EnvId, Promise<void>>> = {};
   private envAssetsLoaded: Partial<Record<EnvId, boolean>> = {};
   private destroyedShown = false;
 
@@ -1656,112 +1669,120 @@ export class Game {
     return this.sharedDraco;
   }
 
+  private getGltf(): GLTFLoader {
+    if (!this.sharedGltf) {
+      this.sharedGltf = new GLTFLoader();
+      this.sharedGltf.setDRACOLoader(this.getDraco());
+    }
+    return this.sharedGltf;
+  }
+
+  private getHdr(): HDRLoader {
+    if (!this.sharedHdr) this.sharedHdr = new HDRLoader();
+    return this.sharedHdr;
+  }
+
+  private perfLog(label: string, startMs: number) {
+    if (import.meta.env.DEV) {
+      console.info(`[Apex GP Perf] ${label}: ${(performance.now() - startMs).toFixed(1)} ms`);
+    }
+  }
+
   private async init() {
-    // Load ONLY selected real GLB car + active menu map assets BEFORE revealing the game!
-    // Prevents the old-version procedural box-car flash & mid-menu pop-in freeze.
+    const t0 = performance.now();
+    // Priority 1 & 2: Load ONLY the selected approved GLB car + active menu track assets in parallel.
+    // Never blocks initial interactive menu on the other 3 cars or unused HDRIs.
     const startEnv = levelConfig(this.previewLevel).track;
     this.showLoading('Loading APEX GP', 10);
+    const tAssets = performance.now();
     await Promise.all([
-      ...CAR_ORDER.map(id => this.loadCarAsset(id)),
+      this.loadCarAsset(this.save.carId),
       this.ensureEnvAssets(startEnv, (stage, pct) => this.setLoadingProgress(stage, pct * 0.85)),
     ]);
+    this.perfLog('initial car + env assets', tAssets);
     this.setLoadingProgress('Preparing scene & shaders', 90);
+    const tScene = performance.now();
     await this.loadMenuScene(this.previewLevel, true);
+    this.perfLog('menu scene build', tScene);
     if (this.ctx) {
       this.applyWeather();
-      // Pre-compile scene shaders once behind the loading screen
-      try { this.renderer.compile(this.ctx.scene, this.camera); } catch { /* ignore */ }
+      // Compile only active menu shaders behind the loading screen (prefer compileAsync when supported).
+      const tCompile = performance.now();
+      try {
+        const rAny = this.renderer as unknown as { compileAsync?: (s: THREE.Scene, c: THREE.Camera) => Promise<void> };
+        if (typeof rAny.compileAsync === 'function') await rAny.compileAsync(this.ctx.scene, this.camera);
+        else this.renderer.compile(this.ctx.scene, this.camera);
+      } catch { /* ignore */ }
+      this.perfLog('initial shader compile', tCompile);
     }
     this.rebuildMenuPreview(true);
     this.hideLoading();
-    // Background-prefetch remaining cars & HDRIs silently after the real upgraded menu is live
-    void Promise.all(CAR_ORDER.filter(id => id !== this.save.carId).map(id => this.loadCarAsset(id)));
-    void this.prefetchRemainingHdris();
-  }
+    this.perfLog('TOTAL time to interactive menu', t0);
 
-  private async progressiveStartupLoad() {
-    const startEnv = levelConfig(this.previewLevel).track;
-    // Load selected real GLB car & active map HDRI in parallel
-    await Promise.all([
-      this.loadCarAsset(this.save.carId),
-      this.ensureEnvAssets(startEnv),
-    ]);
-    // Hot-swap the player preview car on the menu once the real GLB model finishes decoding
-    if (this.mode === 'menu' && this.player && this.ctx && realCarTemplates[this.save.carId]) {
-      const prev = this.player;
-      const oldGroup = prev.vis.group;
-      const newVis = this.makePlayerVisual(prev.spec, this.save.color);
-      newVis.group.position.copy(oldGroup.position);
-      newVis.group.rotation.copy(oldGroup.rotation);
-      this.ctx.scene.remove(oldGroup);
-      this.ctx.scene.add(newVis.group);
-      prev.vis = newVis;
-    }
-    this.rebuildMenuPreview(true);
-    if (this.mode === 'menu' && this.ctx) this.applyWeather();
-    // Stage 5: Background-prefetch remaining cars & HDRIs, then swap ALL home-page background cars to real GLBs!
-    void Promise.all(CAR_ORDER.filter(id => id !== this.save.carId).map(id => this.loadCarAsset(id))).then(() => {
+    // Priority 3: Silently prefetch remaining 3 approved GLBs after menu is live, then fill menu background grid.
+    const rest = CAR_ORDER.filter(id => id !== this.save.carId);
+    void Promise.all(rest.map(id => this.loadCarAsset(id))).then(() => {
       if (this.mode !== 'menu' || !this.ctx) return;
-      for (const r of this.racers) {
-        if (r.isPlayer || !realCarTemplates[r.spec.id]) continue;
-        const oldG = r.vis.group;
-        const nv = buildGlbCar(r.spec.id, r.vis.paintMat.color.getHex(), 0, 0x8a8f96);
-        if (!nv) continue;
-        nv.group.position.copy(oldG.position);
-        nv.group.rotation.copy(oldG.rotation);
-        this.ctx.scene.remove(oldG);
-        this.disposeObject(oldG);
-        this.ctx.scene.add(nv.group);
-        r.vis = nv;
-      }
+      this.populateMissingMenuAi(this.ctx);
     });
-    void this.prefetchRemainingHdris();
   }
 
-  private async loadCarAsset(carId?: CarId) {
+  private async loadCarAsset(carId?: CarId): Promise<void> {
     const targetId = carId ?? this.save.carId;
     if (realCarTemplates[targetId]) return;
-    try {
-      const gl = new GLTFLoader();
-      gl.setDRACOLoader(this.getDraco());
-      const g = await gl.loadAsync(CAR_GLB_PATHS[targetId]);
-      realCarTemplates[targetId] = g.scene;
-    } catch {
-      console.warn(`[Apex GP] Failed to load car GLB (${CAR_GLB_PATHS[targetId]}) — trying fallback.`);
-    }
+    const inflight = this.carLoadPromises[targetId];
+    if (inflight) return inflight;
+    const t0 = performance.now();
+    const p = this.getGltf().loadAsync(CAR_GLB_PATHS[targetId])
+      .then(g => {
+        realCarTemplates[targetId] = g.scene;
+        this.perfLog(`car GLB ${targetId}`, t0);
+      })
+      .catch(() => {
+        delete this.carLoadPromises[targetId];
+        console.warn(`[Apex GP] Failed to load car GLB (${CAR_GLB_PATHS[targetId]}).`);
+      });
+    this.carLoadPromises[targetId] = p;
+    return p;
   }
 
-  private async loadHdriOnce(key: 'forest' | 'cloudy' | 'sunset' | 'night', url: string) {
+  private async loadHdriOnce(key: 'forest' | 'cloudy' | 'sunset' | 'night', url: string): Promise<void> {
     if (this.pmremByWeather[key]) return;
-    try {
-      const rg = new HDRLoader();
-      const tex = await rg.loadAsync(url);
-      tex.mapping = THREE.EquirectangularReflectionMapping;
-      const pm = new THREE.PMREMGenerator(this.renderer);
-      const baked = pm.fromEquirectangular(tex).texture;
-      pm.dispose();
-      // Single PMREM bake reused everywhere (fixes duplicate GPU bake bug!)
-      this.pmremByWeather[key] = baked;
-      if (key === 'forest') { this.hdriTex = tex; this.envTexByEnv.mountain = baked; }
-      if (key === 'sunset') this.envTexByEnv.desert = baked;
-      if (key === 'night') this.envTexByEnv.city = baked;
-    } catch {
-      console.warn(`[Apex GP] HDRI missing (${url}) — procedural sky used.`);
-    }
+    const inflight = this.hdriLoadPromises[key];
+    if (inflight) return inflight;
+    const t0 = performance.now();
+    const p = this.getHdr().loadAsync(url)
+      .then(tex => {
+        tex.mapping = THREE.EquirectangularReflectionMapping;
+        const pm = new THREE.PMREMGenerator(this.renderer);
+        const baked = pm.fromEquirectangular(tex).texture;
+        pm.dispose();
+        // Single PMREM bake reused everywhere (no duplicate GPU bake!)
+        this.pmremByWeather[key] = baked;
+        if (key === 'forest') { this.hdriTex = tex; this.envTexByEnv.mountain = baked; }
+        if (key === 'sunset') this.envTexByEnv.desert = baked;
+        if (key === 'night') this.envTexByEnv.city = baked;
+        this.perfLog(`HDRI ${key}`, t0);
+      })
+      .catch(() => {
+        delete this.hdriLoadPromises[key];
+        console.warn(`[Apex GP] HDRI missing (${url}) — procedural sky used.`);
+      });
+    this.hdriLoadPromises[key] = p;
+    return p;
   }
 
-  private async prefetchRemainingHdris() {
-    await Promise.all([
-      this.loadHdriOnce('forest', '/assets/hdri/forest.hdr'),
-      this.loadHdriOnce('cloudy', '/assets/hdri/cloudy.hdr'),
-      this.loadHdriOnce('sunset', '/assets/hdri/sunset.hdr'),
-      this.loadHdriOnce('night', '/assets/hdri/night.hdr'),
-    ]);
-  }
-
-  /** Loads ONLY the textures, models, and HDRI required for the selected track — in parallel! */
-  private async ensureEnvAssets(envId: EnvId, onProgress?: (stage: string, pct: number) => void) {
+  /** Loads ONLY the textures, models, and HDRI required for the selected track — deduplicated & in parallel! */
+  private async ensureEnvAssets(envId: EnvId, onProgress?: (stage: string, pct: number) => void): Promise<void> {
     if (this.envAssetsLoaded[envId]) { onProgress?.('Ready', 100); return; }
+    const inflight = this.envLoadPromises[envId];
+    if (inflight) return inflight;
+    const promise = this.loadEnvAssetsImpl(envId, onProgress);
+    this.envLoadPromises[envId] = promise;
+    try { await promise; } finally { delete this.envLoadPromises[envId]; }
+  }
+
+  private async loadEnvAssetsImpl(envId: EnvId, onProgress?: (stage: string, pct: number) => void) {
     const tl = new THREE.TextureLoader();
     const loadTex = (url: string, srgb: boolean) => new Promise<THREE.Texture | null>((res) => {
       tl.load(url, t => {
@@ -1772,8 +1793,7 @@ export class Game {
       }, undefined, () => res(null));
     });
     const B = '/assets/textures/';
-    const gltfLoader = new GLTFLoader();
-    gltfLoader.setDRACOLoader(this.getDraco());
+    const gltfLoader = this.getGltf();
 
     const tasks: Promise<void>[] = [];
     // Shared asphalt PBR maps
@@ -1931,6 +1951,19 @@ export class Game {
     r.vis.group.rotation.set(0, r.yaw, 0);
   }
 
+  private populateMissingMenuAi(ctx: SceneContext) {
+    const td = ctx.td;
+    const aiSlots = PLAYER_GRID_SLOTS.filter(s => s !== PLAYER_SLOT);
+    const existing = new Set(this.racers.filter(r => !r.isPlayer).map(r => r.name));
+    AI_DEFS.forEach((def, i) => {
+      if (existing.has(def.name) || !realCarTemplates[def.car]) return;
+      const r = this.makeRacer(def.name, false, CARS[def.car], def.color, def.css, def.style, ctx.scene);
+      this.placeOnGrid(r, aiSlots[i], td);
+      this.racers.push(r);
+      ctx.aoDecals.push(r.vis.contactShadow);
+    });
+  }
+
   private createGrid(ctx: SceneContext, menu: boolean) {
     const td = ctx.td;
     this.racers = [];
@@ -1940,6 +1973,8 @@ export class Game {
     this.racers.push(player);
     this.player = player;
     AI_DEFS.forEach((def, i) => {
+      // On initial menu load, spawn only AI cars whose approved GLB is already loaded (never substitute fakes).
+      if (menu && !realCarTemplates[def.car]) return;
       const r = this.makeRacer(def.name, false, CARS[def.car], def.color, def.css, def.style, ctx.scene);
       this.placeOnGrid(r, aiSlots[i], td);
       this.racers.push(r);
@@ -1954,17 +1989,21 @@ export class Game {
   /* ---------------- race setup ---------------- */
 
   private async startRace(level: number) {
+    const t0 = performance.now();
     const cfg = levelConfig(level);
     this.audio.init();
     this.showLoading(`Preparing ${ENVS[cfg.track].name}`, 12);
+    // Load only the player's car + unique AI car models actually on this race grid + selected track assets.
+    const requiredCars = Array.from(new Set<CarId>([this.save.carId, ...AI_DEFS.map(d => d.car)]));
     await Promise.all([
-      ...CAR_ORDER.map(id => this.loadCarAsset(id)),
+      ...requiredCars.map(id => this.loadCarAsset(id)),
       this.ensureEnvAssets(cfg.track, (stage, pct) => this.setLoadingProgress(stage, pct)),
     ]);
     this.setLoadingProgress('Building track & physics', 90);
     await this.nextFrame();
     this.teardownScene();
     const ctx = this.setupSceneContext(level);
+    this.perfLog(`race init (${cfg.track})`, t0);
     this.mode = 'race';
     this.raceCfg = cfg;
     this.raceState = 'countdown';
