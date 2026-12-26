@@ -11,7 +11,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   CARS, CAR_ORDER, PAINTS, ENVS, buildScene, buildCar, disposeScene, setCarPaint,
-  ParticleSystem, clamp, lerp, wrapAngle, mulberry32, buildEnvironmentScene, addFresnelRim, makeRockGeometry, rockMaterial, TyreTracks, flameMatBack, flameMatUp, realTextures, realRockTemplates, buildHeroCar, buildGlbCar, realCarTemplate, realCarTemplates, CAR_GLB_PATHS, realTreeTemplate, realBushTemplate, realFernTemplate, WHEEL_STYLES,
+  ParticleSystem, clamp, lerp, wrapAngle, mulberry32, buildEnvironmentScene, addFresnelRim, makeRockGeometry, rockMaterial, TyreTracks, flameMatBack, flameMatUp, realTextures, realRockTemplates, buildGlbCar, realCarTemplates, CAR_GLB_PATHS, realTreeTemplate, realBushTemplate, realFernTemplate, WHEEL_STYLES,
   type CarId, type CarSpec, type EnvId, type SceneContext, type CarVisual, type TrackData,
 } from './world';
 import { AudioEngine } from './audio';
@@ -369,6 +369,12 @@ export class Game {
   private flameColor2 = new THREE.Color(0x59c8ff);
   private sparkColor = new THREE.Color(0xffc24d);
   private waterSprayColor = new THREE.Color(0xbfe0ea);
+  private fireSmokeDark = new THREE.Color(0x262626);
+  private fireSmokeMid = new THREE.Color(0x525252);
+  private explSparkA = new THREE.Color(0xff9b26);
+  private explSparkB = new THREE.Color(0xffe87a);
+  private playerSpot: THREE.SpotLight | null = null;
+  private playerVolBeams: THREE.Mesh[] = [];
   private sandColor = new THREE.Color(0xcfa96f);
 
   constructor(root: HTMLElement) {
@@ -1111,8 +1117,7 @@ export class Game {
     const color = ov?.color ?? this.save.color;
     const rimCol = ov?.rimColor ?? this.save.wheelColor;
     const finish = ov?.finish ?? this.save.cosmetics.finish;
-    const hasHero = !!realCarTemplate.scene;
-    const key = `${carId}|${color}|${this.save.wheelStyle}|${rimCol}|${finish}|${realCarTemplates[carId] ? 1 : 0}|${hasHero ? 1 : 0}`;
+    const key = `${carId}|${color}|${this.save.wheelStyle}|${rimCol}|${finish}|${realCarTemplates[carId] ? 1 : 0}`;
     const nameEl = this.root.querySelector('#menu-car-name');
     const subEl = this.root.querySelector('#menu-car-sub');
     const sNameEl = this.root.querySelector('#store-car-name');
@@ -1609,7 +1614,7 @@ export class Game {
       this.ensureEnvAssets(startEnv),
     ]);
     // Hot-swap the player preview car on the menu once the real GLB model finishes decoding
-    if (this.mode === 'menu' && this.player && this.ctx && (realCarTemplates[this.save.carId] || realCarTemplate.scene)) {
+    if (this.mode === 'menu' && this.player && this.ctx && realCarTemplates[this.save.carId]) {
       const prev = this.player;
       const oldGroup = prev.vis.group;
       const newVis = this.makePlayerVisual(prev.spec, this.save.color);
@@ -1801,8 +1806,6 @@ export class Game {
   private makePlayerVisual(spec: CarSpec, color: number): CarVisual {
     const glb = buildGlbCar(spec.id, color, this.save.wheelStyle, this.save.wheelColor);
     if (glb) return glb;
-    const hero = buildHeroCar(color, this.save.wheelStyle, this.save.wheelColor);
-    if (hero) return hero;
     return buildCar(spec, color, false, { wheelStyle: this.save.wheelStyle, rimColor: this.save.wheelColor });
   }
 
@@ -1811,7 +1814,6 @@ export class Game {
     const ws = isPlayer ? this.save.wheelStyle : Math.floor(Math.random() * 4);
     const wc = isPlayer ? this.save.wheelColor : RIM_TINTS[Math.floor(Math.random() * 4)];
     const vis = buildGlbCar(spec.id, color, ws, wc)
-      ?? buildHeroCar(color, ws, wc)
       ?? (isPlayer ? this.makePlayerVisual(spec, color) : buildCar(spec, color));
     scene.add(vis.group);
     const g = vis.group;
@@ -1919,11 +1921,13 @@ export class Game {
       pm.clearcoatRoughness = cos.finish === 'matte' ? 0.85 : cos.finish === 'metallic' ? 0.04 : 0.08;
       pm.metalness = cos.finish === 'matte' ? 0.12 : cos.finish === 'metallic' ? 0.82 : 0.55;
       pm.roughness = cos.finish === 'matte' ? 0.68 : cos.finish === 'metallic' ? 0.18 : 0.24;
-      // Projector headlight SpotLight + volumetric beam cones (visible in dark/rain/mist)
+      // Projector headlight SpotLight + volumetric beam cones (cached to avoid per-frame traverse!)
       const spot = new THREE.SpotLight(cos.headlight || 0xffe8bf, ENVS[cfg.track].headlight, 150, 0.5, 0.55, 1.35);
       spot.position.set(0, 0.9, 1.6);
       spot.target.position.set(0, 0, 26);
       this.player.vis.group.add(spot, spot.target);
+      this.playerSpot = spot;
+      this.playerVolBeams = [];
       if (cos.underglow) {
         const ug = new THREE.PointLight(cos.underglow, 18, 8.5, 1.4);
         ug.position.set(0, 0.22, 0);
@@ -1937,6 +1941,7 @@ export class Game {
         beam.position.set(hx, 0.68, 2.05);
         beam.rotation.x = 0.08; // gently aimed down toward road surface
         this.player.vis.group.add(beam);
+        this.playerVolBeams.push(beam);
       }
     }
     this.buildRaceObstacles(ctx, cfg);
@@ -2145,7 +2150,6 @@ export class Game {
       const type = types[i % types.length];
       const spec = CARS[type];
       const vis = buildGlbCar(spec.id, palette[i % palette.length], i % 4, 0x8a8f96)
-        ?? buildHeroCar(palette[i % palette.length], i % 4, 0x8a8f96)
         ?? buildCar(spec, palette[i % palette.length], true);
       vis.group.rotation.order = 'YXZ';
       ctx.scene.add(vis.group);
@@ -2856,20 +2860,18 @@ export class Game {
       const spotBase = this.headlightMode === 2 ? 520 : this.headlightMode === 1 ? Math.max(180, this.activePreset.headlight) : 0;
       const spotDist = this.headlightMode === 2 ? 220 : 135;
       const volBase = this.headlightMode === 0 ? 0 : (this.activePreset.id === 'night' ? 0.14 : (this.activePreset.rain > 0.2 || this.activePreset.id === 'misty') ? 0.10 : 0.025) * (this.headlightMode === 2 ? 1.55 : 1.0);
-      r.vis.group.traverse(o => {
-        if ((o as THREE.SpotLight).isSpotLight) {
-          const sl = o as THREE.SpotLight;
-          sl.intensity = lerp(sl.intensity, spotBase, 1 - Math.exp(-7 * Math.max(dt, 0.001)));
-          sl.distance = spotDist;
-        }
-        if (o.userData?.isVolBeam) {
-          const sm = (o as THREE.Mesh).material as THREE.ShaderMaterial;
-          if (sm.uniforms?.uOpacity) {
-            sm.uniforms.uOpacity.value = lerp(sm.uniforms.uOpacity.value, this.save.quality === 'low' ? 0 : volBase, 1 - Math.exp(-7 * Math.max(dt, 0.001)));
-          }
-          o.scale.z = this.headlightMode === 2 ? 1.35 : 0.92;
-        }
-      });
+      const damp = 1 - Math.exp(-7 * Math.max(dt, 0.001));
+      if (this.playerSpot) {
+        this.playerSpot.intensity = lerp(this.playerSpot.intensity, spotBase, damp);
+        this.playerSpot.distance = spotDist;
+      }
+      const volTarget = this.save.quality === 'low' ? 0 : volBase;
+      const volScale = this.headlightMode === 2 ? 1.35 : 0.92;
+      for (const beam of this.playerVolBeams) {
+        const sm = beam.material as THREE.ShaderMaterial;
+        if (sm.uniforms?.uOpacity) sm.uniforms.uOpacity.value = lerp(sm.uniforms.uOpacity.value, volTarget, damp);
+        beam.scale.z = volScale;
+      }
       if (r.vis.signalMat) {
         const blink = Math.sin(t * 7.2) > 0;
         const activeSig = this.hazardOn || (Math.abs(r.steerAngle) > 0.28 && Math.abs(r.vf) > 8);
@@ -2926,13 +2928,13 @@ export class Game {
       const src = Math.random() < 0.5 ? rearL : rearR;
       this.localToWorld(r, src.x, 0.16, src.z, this.t1);
       this.t2.set(-r.vel.x * 0.28 + (Math.random() - 0.5) * 1.4, 0.9 + Math.random() * 1.1, -r.vel.z * 0.28 + (Math.random() - 0.5) * 1.4);
-      smoke.spawn({ pos: this.t1, vel: this.t2, life: 0.45 + Math.random() * 0.35, size: 0.55 + Math.random() * 0.35, sizeEnd: 2.3, color: new THREE.Color(0xcad8e6), alpha: 0.22 * this.activePreset.wetness, gravity: 1.8, drag: 1.9 });
+      smoke.spawn({ pos: this.t1, vel: this.t2, life: 0.45 + Math.random() * 0.35, size: 0.55 + Math.random() * 0.35, sizeEnd: 2.3, color: this.waterSprayColor, alpha: 0.22 * this.activePreset.wetness, gravity: 1.8, drag: 1.9 });
     }
     // dark rising smoke plume when engine is burning (damage > 72)
     if (r.damage > 72 && Math.random() < 0.55 * pr) {
       this.localToWorld(r, r.vis.hoodLocal.x, r.vis.hoodLocal.y + 0.15, r.vis.hoodLocal.z, this.t1);
       this.t2.set(-r.vel.x * 0.15 + (Math.random() - 0.5) * 1.1, 2.4 + Math.random() * 1.8, -r.vel.z * 0.15 + (Math.random() - 0.5) * 1.1);
-      smoke.spawn({ pos: this.t1, vel: this.t2, life: 1.1 + Math.random() * 0.8, size: 0.65 + Math.random() * 0.45, sizeEnd: 2.8, color: new THREE.Color(Math.random() > 0.35 ? 0x262626 : 0x525252), alpha: 0.58, gravity: -0.9, drag: 1.2 });
+      smoke.spawn({ pos: this.t1, vel: this.t2, life: 1.1 + Math.random() * 0.8, size: 0.65 + Math.random() * 0.45, sizeEnd: 2.8, color: Math.random() > 0.35 ? this.fireSmokeDark : this.fireSmokeMid, alpha: 0.58, gravity: -0.9, drag: 1.2 });
     }
     // tyre smoke when drifting
     if (r.drifting) {
@@ -3523,7 +3525,7 @@ export class Game {
                     life: 0.45 + Math.random() * 0.45,
                     size: 0.25 + Math.random() * 0.3,
                     sizeEnd: 0.05,
-                    color: new THREE.Color(k % 2 === 0 ? 0xff9b26 : 0xffe87a),
+                    color: k % 2 === 0 ? this.explSparkA : this.explSparkB,
                     alpha: 1,
                     gravity: 16,
                   });
@@ -3537,7 +3539,7 @@ export class Game {
                     life: 1.6 + Math.random() * 1.4,
                     size: 1.2 + Math.random() * 1.1,
                     sizeEnd: 3.4,
-                    color: new THREE.Color(k % 3 === 0 ? 0x222222 : 0x454545),
+                    color: k % 3 === 0 ? this.fireSmokeDark : this.fireSmokeMid,
                     alpha: 0.78,
                     gravity: -1.2,
                   });

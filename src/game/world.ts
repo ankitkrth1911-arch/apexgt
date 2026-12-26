@@ -2196,6 +2196,45 @@ export function buildGlbCar(carId: CarId, color: number, wheelStyle = 0, rimColo
     tailMat = new THREE.MeshStandardMaterial({ color: 0x330000, emissive: 0xff1818, emissiveIntensity: 1.2 });
   }
 
+  // Merge static non-wheel meshes by material (e.g. M4 Comp: 164 meshes -> ~14 draw calls!)
+  {
+    clone.updateMatrixWorld(true);
+    const isWheelMesh = (o: THREE.Object3D): boolean => {
+      let c: THREE.Object3D | null = o;
+      while (c) {
+        if (/^3DWheel.*(Front|Rear).*[LR]$/i.test(c.name)) return true;
+        c = c.parent;
+      }
+      return false;
+    };
+    const groups = new Map<string, { mat: THREE.Material; geos: THREE.BufferGeometry[]; srcs: THREE.Mesh[] }>();
+    clone.traverse(o => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || Array.isArray(m.material) || isWheelMesh(m)) return;
+      const mat = m.material as THREE.Material;
+      const gsrc = (m.geometry as THREE.BufferGeometry).clone();
+      gsrc.applyMatrix4(m.matrixWorld);
+      gsrc.deleteAttribute('tangent');
+      const attrKey = Object.keys(gsrc.attributes).sort().join(',');
+      const key = `${mat.uuid}|${attrKey}`;
+      if (!groups.has(key)) groups.set(key, { mat, geos: [], srcs: [] });
+      const grp = groups.get(key)!;
+      grp.geos.push(gsrc); grp.srcs.push(m);
+    });
+    const mergedRoot = new THREE.Group();
+    norm.add(mergedRoot);
+    for (const { mat, geos, srcs } of groups.values()) {
+      if (geos.length < 2) { geos.forEach(g => g.dispose()); continue; }
+      const merged = mergeGeometries(geos, false);
+      geos.forEach(g => g.dispose());
+      if (!merged) continue;
+      const mm = new THREE.Mesh(merged, mat);
+      mm.castShadow = true; mm.receiveShadow = true;
+      mergedRoot.add(mm);
+      for (const s2 of srcs) s2.removeFromParent();
+    }
+  }
+
   // Bind separable wheel pivots when present (e.g. M4 Competition & M4 GT3 EVO)
   group.updateMatrixWorld(true);
   const wheelSteer: THREE.Group[] = [];
