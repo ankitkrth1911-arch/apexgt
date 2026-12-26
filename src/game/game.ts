@@ -15,7 +15,7 @@ import {
   type CarId, type CarSpec, type EnvId, type SceneContext, type CarVisual, type TrackData,
 } from './world';
 import { AudioEngine } from './audio';
-import { WEATHER_ORDER, WEATHER_PRESETS, applyWeatherToSky, SpeedBlurShader, type WeatherId, type WeatherPreset } from './realism';
+import { WEATHER_ORDER, WEATHER_PRESETS, COLOR_GRADE_PRESETS, applyWeatherToSky, createVolumetricBeamCone, SpeedBlurShader, type WeatherId, type WeatherPreset } from './realism';
 
 /* ============================== config data ============================== */
 
@@ -362,7 +362,7 @@ export class Game {
     this.camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.1, 2600);
     this.camera.position.set(0, 6, -16);
     this.renderPass = new RenderPass(new THREE.Scene(), this.camera);
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.34, 0.45, 0.86);
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.28, 0.38, 0.94);
     this.blurPass = new ShaderPass(SpeedBlurShader);
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(this.renderPass);
@@ -725,9 +725,20 @@ export class Game {
     }
     if (ctx.td.roadMat) {
       const wet = p.wetness;
-      ctx.td.roadMat.roughness = lerp(1.0, 0.34, wet);
-      ctx.td.roadMat.envMapIntensity = lerp(0.35, 1.35, wet);
+      ctx.td.roadMat.roughness = lerp(1.0, 0.24, wet);
+      ctx.td.roadMat.envMapIntensity = lerp(0.38, 1.55, wet);
+      // Wet asphalt softens micro-aggregate normal so specular puddle reflections read crisply
+      ctx.td.roadMat.normalScale.setScalar(lerp(0.22, 0.08, wet));
       ctx.td.roadMat.needsUpdate = true;
+    }
+    if (this.blurPass) {
+      const gKey = p.id === 'rainy' ? 'wetNight' : p.id === 'night' ? 'night' : p.id === 'sunset' ? 'sunset' : (p.id === 'cloudy' || p.id === 'misty') ? 'overcast' : 'daylight';
+      const grade = COLOR_GRADE_PRESETS[gKey];
+      this.blurPass.uniforms.uContrast.value = grade.contrast;
+      this.blurPass.uniforms.uSaturation.value = grade.saturation;
+      this.blurPass.uniforms.uTint.value.set(grade.tint[0], grade.tint[1], grade.tint[2]);
+      this.blurPass.uniforms.uVignette.value = grade.vignette;
+      this.blurPass.uniforms.uLift.value = grade.lift;
     }
     if (ctx.cityExtras) {
       const glow = Math.max(0.25, p.nightGlow);
@@ -761,7 +772,7 @@ export class Game {
     const q = this.save.quality;
     this.pixelRatioCap = q === 'low' ? 1 : q === 'medium' ? 1.35 : q === 'ultra' ? Math.min(window.devicePixelRatio || 1, 2.0) : Math.min(window.devicePixelRatio || 1, 1.75);
     this.particleRate = q === 'low' ? 0.55 : q === 'medium' ? 0.8 : q === 'ultra' ? 1.25 : 1;
-    if (this.bloomPass) { this.bloomPass.enabled = q !== 'low'; this.bloomPass.strength = q === 'medium' ? 0.2 : q === 'ultra' ? 0.4 : 0.34; }
+    if (this.bloomPass) { this.bloomPass.enabled = q !== 'low'; this.bloomPass.strength = q === 'medium' ? 0.18 : q === 'ultra' ? 0.36 : 0.28; }
     if (this.blurPass) { this.blurPass.enabled = q !== 'low'; }
     if (this.renderer) {
       const target = Math.min(this.pixelRatioCap, q === 'low' ? 1 : q === 'ultra' ? 2.0 : 1.6);
@@ -1533,12 +1544,16 @@ export class Game {
     }
     if (this.player) {
       this.player.skill = 1; this.player.topSpeedMul = 1; this.player.accelMul = 1;
-      // headlight for night city
-      if (ENVS[cfg.track].headlight > 0) {
-        const spot = new THREE.SpotLight(0xffe8bf, ENVS[cfg.track].headlight, 150, 0.5, 0.55, 1.35);
-        spot.position.set(0, 0.9, 1.6);
-        spot.target.position.set(0, 0, 26);
-        this.player.vis.group.add(spot, spot.target);
+      // Projector headlight SpotLight + volumetric beam cones (visible in dark/rain/mist)
+      const spot = new THREE.SpotLight(0xffe8bf, ENVS[cfg.track].headlight, 150, 0.5, 0.55, 1.35);
+      spot.position.set(0, 0.9, 1.6);
+      spot.target.position.set(0, 0, 26);
+      this.player.vis.group.add(spot, spot.target);
+      for (const hx of [-0.62, 0.62]) {
+        const beam = createVolumetricBeamCone(24, 2.75);
+        beam.position.set(hx, 0.68, 2.05);
+        beam.rotation.x = 0.08; // gently aimed down toward road surface
+        this.player.vis.group.add(beam);
       }
     }
     this.buildRaceObstacles(ctx, cfg);
@@ -2455,11 +2470,19 @@ export class Game {
       }
       const spotBase = this.headlightMode === 2 ? 520 : this.headlightMode === 1 ? Math.max(180, this.activePreset.headlight) : 0;
       const spotDist = this.headlightMode === 2 ? 220 : 135;
+      const volBase = this.headlightMode === 0 ? 0 : (this.activePreset.id === 'night' ? 0.14 : (this.activePreset.rain > 0.2 || this.activePreset.id === 'misty') ? 0.10 : 0.025) * (this.headlightMode === 2 ? 1.55 : 1.0);
       r.vis.group.traverse(o => {
         if ((o as THREE.SpotLight).isSpotLight) {
           const sl = o as THREE.SpotLight;
           sl.intensity = lerp(sl.intensity, spotBase, 1 - Math.exp(-7 * Math.max(dt, 0.001)));
           sl.distance = spotDist;
+        }
+        if (o.userData?.isVolBeam) {
+          const sm = (o as THREE.Mesh).material as THREE.ShaderMaterial;
+          if (sm.uniforms?.uOpacity) {
+            sm.uniforms.uOpacity.value = lerp(sm.uniforms.uOpacity.value, this.save.quality === 'low' ? 0 : volBase, 1 - Math.exp(-7 * Math.max(dt, 0.001)));
+          }
+          o.scale.z = this.headlightMode === 2 ? 1.35 : 0.92;
         }
       });
       if (r.vis.signalMat) {

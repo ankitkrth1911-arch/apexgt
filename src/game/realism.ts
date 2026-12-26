@@ -1245,12 +1245,34 @@ export function buildCityShowcase(
   return { group, nightMats, beaconMats };
 }
 
-/* ============================== subtle radial speed motion blur pass ============================== */
+/* ============================== color grading presets + subtle radial speed blur ============================== */
+
+export interface ColorGradePreset {
+  contrast: number;
+  saturation: number;
+  tint: [number, number, number];
+  vignette: number;
+  lift: number;
+}
+
+export const COLOR_GRADE_PRESETS: Record<'daylight' | 'overcast' | 'sunset' | 'night' | 'wetNight' | 'cinematic', ColorGradePreset> = {
+  daylight:  { contrast: 1.04, saturation: 1.04, tint: [1.01, 1.0, 0.98],  vignette: 0.16, lift: 0.0 },
+  overcast:  { contrast: 0.96, saturation: 0.90, tint: [0.97, 0.99, 1.03], vignette: 0.20, lift: 0.01 },
+  sunset:    { contrast: 1.06, saturation: 1.10, tint: [1.06, 0.99, 0.92], vignette: 0.22, lift: -0.005 },
+  night:     { contrast: 1.08, saturation: 1.02, tint: [0.94, 0.97, 1.06], vignette: 0.28, lift: -0.012 },
+  wetNight:  { contrast: 1.10, saturation: 1.05, tint: [0.92, 0.98, 1.08], vignette: 0.30, lift: -0.010 },
+  cinematic: { contrast: 1.12, saturation: 1.06, tint: [1.02, 1.0, 0.97],  vignette: 0.34, lift: -0.008 },
+};
 
 export const SpeedBlurShader = {
   uniforms: {
     tDiffuse: { value: null },
     uStrength: { value: 0.0 },
+    uContrast: { value: 1.04 },
+    uSaturation: { value: 1.04 },
+    uTint: { value: new THREE.Vector3(1.01, 1.0, 0.98) },
+    uVignette: { value: 0.16 },
+    uLift: { value: 0.0 },
   },
   vertexShader: `
     varying vec2 vUv;
@@ -1262,23 +1284,86 @@ export const SpeedBlurShader = {
   fragmentShader: `
     uniform sampler2D tDiffuse;
     uniform float uStrength;
+    uniform float uContrast;
+    uniform float uSaturation;
+    uniform vec3 uTint;
+    uniform float uVignette;
+    uniform float uLift;
     varying vec2 vUv;
     void main() {
-      if (uStrength <= 0.001) {
-        gl_FragColor = texture2D(tDiffuse, vUv);
-        return;
-      }
       vec2 dir = vUv - vec2(0.5);
       float dist = length(dir);
-      // Keep center sharp, blur gently toward screen edges
-      float amt = uStrength * smoothstep(0.16, 0.72, dist);
-      vec4 col = vec4(0.0);
-      col += texture2D(tDiffuse, vUv);
-      col += texture2D(tDiffuse, vUv - dir * amt * 0.035);
-      col += texture2D(tDiffuse, vUv - dir * amt * 0.07);
-      col += texture2D(tDiffuse, vUv + dir * amt * 0.025);
-      col += texture2D(tDiffuse, vUv - dir * amt * 0.105);
-      gl_FragColor = col * 0.2;
+      vec4 col;
+      if (uStrength <= 0.001) {
+        col = texture2D(tDiffuse, vUv);
+      } else {
+        // Keep center sharp, blur gently toward screen edges
+        float amt = uStrength * smoothstep(0.16, 0.72, dist);
+        col = texture2D(tDiffuse, vUv) * 0.28;
+        col += texture2D(tDiffuse, vUv - dir * amt * 0.035) * 0.22;
+        col += texture2D(tDiffuse, vUv - dir * amt * 0.070) * 0.20;
+        col += texture2D(tDiffuse, vUv + dir * amt * 0.025) * 0.16;
+        col += texture2D(tDiffuse, vUv - dir * amt * 0.105) * 0.14;
+      }
+      // Professional color grading: lift, contrast, saturation, color temperature tint
+      vec3 rgb = col.rgb + vec3(uLift);
+      rgb = (rgb - 0.5) * uContrast + 0.5;
+      float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+      rgb = mix(vec3(luma), rgb, uSaturation);
+      rgb *= uTint;
+      // Subtle optical vignette
+      float vig = 1.0 - smoothstep(0.42, 0.92, dist) * uVignette;
+      rgb *= vig;
+      gl_FragColor = vec4(max(rgb, 0.0), col.a);
     }
   `,
 };
+
+/** Soft volumetric-style projector headlight beam cone (additive, depth-tested, smooth falloff). */
+export function createVolumetricBeamCone(length = 26, radius = 3.2): THREE.Mesh {
+  const geo = new THREE.ConeGeometry(radius, length, 24, 1, true);
+  // Orient apex at origin extending forward along +Z
+  geo.rotateX(-Math.PI / 2);
+  geo.translate(0, 0, length * 0.5);
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uColor: { value: new THREE.Color(0xeef4ff) },
+      uOpacity: { value: 0.0 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vNormalV;
+      varying vec3 vViewDir;
+      void main() {
+        vUv = uv;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vNormalV = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uOpacity;
+      varying vec2 vUv;
+      varying vec3 vNormalV;
+      varying vec3 vViewDir;
+      void main() {
+        // vUv.y = 1 at apex (lens), 0 at far end of beam
+        float along = smoothstep(0.0, 0.85, vUv.y) * smoothstep(1.0, 0.92, vUv.y);
+        float edge = pow(abs(dot(vNormalV, vViewDir)), 1.6);
+        float alpha = along * edge * uOpacity;
+        gl_FragColor = vec4(uColor * alpha, alpha);
+      }
+    `,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.renderOrder = 8;
+  mesh.frustumCulled = false;
+  mesh.userData.isVolBeam = true;
+  return mesh;
+}

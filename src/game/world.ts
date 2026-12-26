@@ -1677,13 +1677,27 @@ export function buildScene(envId: EnvId, waterRes = 1024): SceneContext {
 }
 
 export function disposeScene(scene: THREE.Scene) {
+  const cached = new Set<THREE.Texture>();
+  for (const s of Object.values(realTextures)) {
+    if (s.color) cached.add(s.color);
+    if (s.normal) cached.add(s.normal);
+    if (s.roughness) cached.add(s.roughness);
+  }
   scene.traverse(o => {
     if ((o as any).isReflector) (o as any).getRenderTarget?.().dispose();
     const mesh = o as THREE.Mesh;
     if (mesh.geometry) mesh.geometry.dispose();
+    const disposeMat = (x: any) => {
+      if (!x) return;
+      for (const k of ['map', 'emissiveMap', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'clearcoatRoughnessMap']) {
+        const tx = x[k];
+        if (tx && typeof tx.dispose === 'function' && !cached.has(tx)) tx.dispose();
+      }
+      x.dispose?.();
+    };
     const m = (mesh as any).material;
-    if (Array.isArray(m)) m.forEach((x: any) => { if (x.map) x.map.dispose(); x.dispose?.(); });
-    else if (m) { if (m.map) m.map.dispose(); if (m.emissiveMap && m.emissiveMap !== m.map) m.emissiveMap.dispose(); m.dispose?.(); }
+    if (Array.isArray(m)) m.forEach(disposeMat);
+    else disposeMat(m);
   });
 }
 
