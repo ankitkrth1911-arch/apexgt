@@ -1682,14 +1682,50 @@ export class Game {
     return this.sharedHdr;
   }
 
+  private perfTimings: Record<string, number> = {};
+  private raceLoading = false;
+
   private perfLog(label: string, startMs: number) {
-    if (import.meta.env.DEV) {
-      console.info(`[Apex GP Perf] ${label}: ${(performance.now() - startMs).toFixed(1)} ms`);
-    }
+    if (!import.meta.env.DEV) return;
+    const dur = +(performance.now() - startMs).toFixed(1);
+    this.perfTimings[label] = dur;
+    try {
+      (window as unknown as Record<string, unknown>).__APEX_PERF__ = this.perfTimings;
+      performance.mark?.(`apex:${label}`);
+    } catch { /* ignore */ }
+    console.info(`[Apex GP Perf] ${label}: ${dur.toFixed(1)} ms`);
+  }
+
+  private scheduleIdleCarPrefetch(queue: CarId[]) {
+    if (queue.length === 0) return;
+    const next = queue[0];
+    const run = () => {
+      // Deprioritize background work while a race is loading or car is already cached
+      if (this.raceLoading) {
+        this.scheduleIdleCarPrefetch(queue);
+        return;
+      }
+      if (realCarTemplates[next]) {
+        if (this.mode === 'menu' && this.ctx) this.populateMissingMenuAi(this.ctx);
+        this.scheduleIdleCarPrefetch(queue.slice(1));
+        return;
+      }
+      void this.loadCarAsset(next).finally(() => {
+        if (this.mode === 'menu' && this.ctx) this.populateMissingMenuAi(this.ctx);
+        this.scheduleIdleCarPrefetch(queue.slice(1));
+      });
+    };
+    const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+    if (typeof ric === 'function') ric(run, { timeout: 2500 });
+    else setTimeout(run, 300);
   }
 
   private async init() {
     const t0 = performance.now();
+    // Record HTML/JS startup offset when Navigation Timing API is available
+    if (import.meta.env.DEV) {
+      this.perfTimings['startup offset (ms since navigation)'] = +t0.toFixed(1);
+    }
     // Priority 1 & 2: Load ONLY the selected approved GLB car + active menu track assets in parallel.
     // Never blocks initial interactive menu on the other 3 cars or unused HDRIs.
     const startEnv = levelConfig(this.previewLevel).track;
@@ -1719,12 +1755,9 @@ export class Game {
     this.hideLoading();
     this.perfLog('TOTAL time to interactive menu', t0);
 
-    // Priority 3: Silently prefetch remaining 3 approved GLBs after menu is live, then fill menu background grid.
+    // Priority 3: Sequentially prefetch remaining 3 approved GLBs during browser idle time (no burst contention!).
     const rest = CAR_ORDER.filter(id => id !== this.save.carId);
-    void Promise.all(rest.map(id => this.loadCarAsset(id))).then(() => {
-      if (this.mode !== 'menu' || !this.ctx) return;
-      this.populateMissingMenuAi(this.ctx);
-    });
+    this.scheduleIdleCarPrefetch(rest);
   }
 
   private async loadCarAsset(carId?: CarId): Promise<void> {
@@ -1753,6 +1786,8 @@ export class Game {
     const t0 = performance.now();
     const p = this.getHdr().loadAsync(url)
       .then(tex => {
+        this.perfLog(`HDRI ${key} download`, t0);
+        const tPm = performance.now();
         tex.mapping = THREE.EquirectangularReflectionMapping;
         const pm = new THREE.PMREMGenerator(this.renderer);
         const baked = pm.fromEquirectangular(tex).texture;
@@ -1762,7 +1797,7 @@ export class Game {
         if (key === 'forest') { this.hdriTex = tex; this.envTexByEnv.mountain = baked; }
         if (key === 'sunset') this.envTexByEnv.desert = baked;
         if (key === 'night') this.envTexByEnv.city = baked;
-        this.perfLog(`HDRI ${key}`, t0);
+        this.perfLog(`HDRI ${key} PMREM`, tPm);
       })
       .catch(() => {
         delete this.hdriLoadPromises[key];
@@ -1990,20 +2025,29 @@ export class Game {
 
   private async startRace(level: number) {
     const t0 = performance.now();
-    const cfg = levelConfig(level);
-    this.audio.init();
-    this.showLoading(`Preparing ${ENVS[cfg.track].name}`, 12);
-    // Load only the player's car + unique AI car models actually on this race grid + selected track assets.
-    const requiredCars = Array.from(new Set<CarId>([this.save.carId, ...AI_DEFS.map(d => d.car)]));
-    await Promise.all([
-      ...requiredCars.map(id => this.loadCarAsset(id)),
-      this.ensureEnvAssets(cfg.track, (stage, pct) => this.setLoadingProgress(stage, pct)),
-    ]);
-    this.setLoadingProgress('Building track & physics', 90);
-    await this.nextFrame();
-    this.teardownScene();
-    const ctx = this.setupSceneContext(level);
-    this.perfLog(`race init (${cfg.track})`, t0);
+    this.raceLoading = true;
+    try {
+      const cfg = levelConfig(level);
+      this.audio.init();
+      this.showLoading(`Preparing ${ENVS[cfg.track].name}`, 12);
+      // Load only the player's car + unique AI car models actually on this race grid + selected track assets.
+      const requiredCars = Array.from(new Set<CarId>([this.save.carId, ...AI_DEFS.map(d => d.car)]));
+      await Promise.all([
+        ...requiredCars.map(id => this.loadCarAsset(id)),
+        this.ensureEnvAssets(cfg.track, (stage, pct) => this.setLoadingProgress(stage, pct)),
+      ]);
+      this.setLoadingProgress('Building track & physics', 90);
+      await this.nextFrame();
+      this.teardownScene();
+      const ctx = this.setupSceneContext(level);
+      this.perfLog(`race init (${cfg.track})`, t0);
+      this.setupRaceState(ctx, cfg);
+    } finally {
+      this.raceLoading = false;
+    }
+  }
+
+  private setupRaceState(ctx: SceneContext, cfg: LevelCfg) {
     this.mode = 'race';
     this.raceCfg = cfg;
     this.raceState = 'countdown';
