@@ -1969,11 +1969,12 @@ export function buildGlbCar(carId: CarId, color: number, wheelStyle = 0, rimColo
             map: base.map ?? null,
             normalMap: base.normalMap ?? null,
             roughnessMap: getPaintRoughTexture(),
-            metalness: 0.62,
-            roughness: 0.22,
+            metalness: 0.58,
+            roughness: 0.24,
             clearcoat: 1.0,
-            clearcoatRoughness: 0.05,
-            envMapIntensity: 1.45,
+            clearcoatRoughness: 0.06,
+            envMapIntensity: 1.2,
+            side: base.side ?? THREE.DoubleSide,
           });
         }
         return paintMat;

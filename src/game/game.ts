@@ -419,6 +419,10 @@ export class Game {
     this.composer.addPass(this.blurPass);
     this.composer.addPass(new OutputPass());
     // Defer PMREM environment generation until the active environment is actually needed (no 3-scene constructor stall!).
+    // Only auto-pick device quality on first run when no saved preference exists yet
+    if (!localStorage.getItem(SAVE_KEY)) {
+      this.save.quality = this.detectInitialQuality();
+    }
     this.applyQuality();
     this.bindUI();
     this.bindKeys();
@@ -893,14 +897,34 @@ export class Game {
     }
   }
 
+  private shadowRefreshCounter = 0;
+  private autoDprGoodWindows = 0;
+  private detectInitialQuality(): Quality {
+    const dpr = window.devicePixelRatio || 1;
+    const cores = navigator.hardwareConcurrency || 4;
+    const mem = (navigator as unknown as { deviceMemory?: number }).deviceMemory ?? 4;
+    const small = Math.min(window.innerWidth, window.innerHeight) < 600;
+    if (small || mem <= 2 || cores <= 2) return 'low';
+    if (mem <= 4 || cores <= 4 || dpr >= 2.5) return 'medium';
+    return 'high';
+  }
+
   private applyQuality() {
     const q = this.save.quality;
-    this.pixelRatioCap = q === 'low' ? 1 : q === 'medium' ? 1.25 : q === 'ultra' ? Math.min(window.devicePixelRatio || 1, 1.75) : Math.min(window.devicePixelRatio || 1, 1.5);
-    this.particleRate = q === 'low' ? 0.5 : q === 'medium' ? 0.75 : q === 'ultra' ? 1.15 : 0.95;
-    if (this.bloomPass) { this.bloomPass.enabled = q !== 'low'; this.bloomPass.strength = q === 'medium' ? 0.18 : q === 'ultra' ? 0.36 : 0.28; }
+    const dpr = window.devicePixelRatio || 1;
+    this.pixelRatioCap =
+      q === 'low' ? 0.75
+      : q === 'medium' ? Math.min(dpr, 0.9)
+      : q === 'ultra' ? Math.min(dpr, 1.5)
+      : Math.min(dpr, 1.25);
+    this.particleRate = q === 'low' ? 0.35 : q === 'medium' ? 0.65 : q === 'ultra' ? 1.1 : 0.85;
+    if (this.bloomPass) { this.bloomPass.enabled = q !== 'low'; this.bloomPass.strength = q === 'medium' ? 0.16 : q === 'ultra' ? 0.3 : 0.24; }
     if (this.blurPass) { this.blurPass.enabled = q !== 'low'; }
     if (this.renderer) {
-      const target = Math.min(this.pixelRatioCap, q === 'low' ? 1 : q === 'ultra' ? 1.75 : 1.5);
+      // On Low, throttle shadow map refreshes instead of every frame (~75% less shadow GPU cost).
+      this.renderer.shadowMap.autoUpdate = q !== 'low';
+      if (q === 'low') this.renderer.shadowMap.needsUpdate = true;
+      const target = this.pixelRatioCap;
       // Only resize composer/bloom render targets when DPR actually changes!
       if (Math.abs(target - this.pixelRatio) > 0.01) {
         this.pixelRatio = target;
@@ -910,14 +934,15 @@ export class Game {
     }
     const ctx = this.ctx;
     if (ctx) {
-      // Cap shadow map at 2048 on integrated Radeon and defer resize one frame so it never overlaps DPR resize!
-      const sh = (q === 'low' || q === 'medium') ? 1024 : 2048;
+      // Real tiered shadow resolution: Low 512, Medium 1024, High 1536, Ultra 2048.
+      const sh = q === 'low' ? 512 : q === 'medium' ? 1024 : q === 'ultra' ? 2048 : 1536;
       if (ctx.sun.shadow.mapSize.x !== sh) {
         requestAnimationFrame(() => {
           if (this.ctx !== ctx || ctx.sun.shadow.mapSize.x === sh) return;
           ctx.sun.shadow.mapSize.set(sh, sh);
           ctx.sun.shadow.map?.dispose();
           ctx.sun.shadow.map = null;
+          if (q === 'low') this.renderer.shadowMap.needsUpdate = true;
         });
       }
       // Keep ground material & scene.environment bound — NEVER swap/null them (prevents 50s shader recompile!)
@@ -1839,6 +1864,14 @@ export class Game {
     else setTimeout(run, 300);
   }
 
+  private withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+    let timer = 0;
+    const timeout = new Promise<never>((_, rej) => {
+      timer = window.setTimeout(() => rej(new Error(`Timeout after ${ms}ms: ${label}`)), ms);
+    });
+    return Promise.race([promise, timeout]).finally(() => window.clearTimeout(timer));
+  }
+
   private async init() {
     const t0 = performance.now();
     // Record HTML/JS startup offset when Navigation Timing API is available
@@ -1846,21 +1879,32 @@ export class Game {
       this.perfTimings['startup offset (ms since navigation)'] = +t0.toFixed(1);
     }
     // Priority 1 & 2: Load ONLY the selected approved GLB car + active menu track assets in parallel.
-    // Never blocks initial interactive menu on the other 3 cars or unused HDRIs.
+    // Real weighted progress + timeouts prevent indefinite 3% stalls.
     const startEnv = levelConfig(this.previewLevel).track;
-    this.showLoading('Loading APEX GP', 10);
+    this.showLoading('Loading selected vehicle & track', 5);
     const tAssets = performance.now();
+    let carDone = false;
+    let envPct = 0;
+    const syncPct = (msg: string) => {
+      const pct = Math.min(85, Math.round(5 + (carDone ? 40 : 0) + envPct * 0.4));
+      this.setLoadingProgress(msg, pct);
+    };
     await Promise.all([
-      this.loadCarAsset(this.save.carId),
-      this.ensureEnvAssets(startEnv, (stage, pct) => this.setLoadingProgress(stage, pct * 0.85)),
+      this.loadCarAsset(this.save.carId).finally(() => { carDone = true; syncPct(`Loaded ${CARS[this.save.carId].name}`); }),
+      this.ensureEnvAssets(startEnv, (stage, pct) => { envPct = pct; syncPct(stage); }),
     ]);
+    if (!realCarTemplates[this.save.carId]) {
+      this.showLoading(`Could not load ${CARS[this.save.carId].name} — check network & refresh`, 0);
+      return;
+    }
     this.perfLog('initial car + env assets', tAssets);
-    this.setLoadingProgress('Preparing scene & shaders', 90);
+    this.setLoadingProgress('Preparing scene & lighting', 90);
     const tScene = performance.now();
     await this.loadMenuScene(this.previewLevel, true);
     this.perfLog('menu scene build', tScene);
     if (this.ctx) {
       this.applyWeather();
+      this.setLoadingProgress('Compiling shaders', 95);
       // Compile only active menu shaders behind the loading screen (prefer compileAsync when supported).
       const tCompile = performance.now();
       try {
@@ -1871,6 +1915,7 @@ export class Game {
       this.perfLog('initial shader compile', tCompile);
     }
     this.rebuildMenuPreview(true);
+    this.setLoadingProgress('Ready', 100);
     this.hideLoading();
     this.perfLog('TOTAL time to interactive menu', t0);
 
@@ -1885,14 +1930,14 @@ export class Game {
     const inflight = this.carLoadPromises[targetId];
     if (inflight) return inflight;
     const t0 = performance.now();
-    const p = this.getGltf().loadAsync(CAR_GLB_PATHS[targetId])
+    const p = this.withTimeout(this.getGltf().loadAsync(CAR_GLB_PATHS[targetId]), 20000, CAR_GLB_PATHS[targetId])
       .then(g => {
         realCarTemplates[targetId] = g.scene;
         this.perfLog(`car GLB ${targetId}`, t0);
       })
-      .catch(() => {
+      .catch((err) => {
         delete this.carLoadPromises[targetId];
-        console.warn(`[Apex GP] Failed to load car GLB (${CAR_GLB_PATHS[targetId]}).`);
+        console.warn(`[Apex GP] Failed to load car GLB (${CAR_GLB_PATHS[targetId]}):`, err);
       });
     this.carLoadPromises[targetId] = p;
     return p;
@@ -1903,7 +1948,7 @@ export class Game {
     const inflight = this.hdriLoadPromises[key];
     if (inflight) return inflight;
     const t0 = performance.now();
-    const p = this.getHdr().loadAsync(url)
+    const p = this.withTimeout(this.getHdr().loadAsync(url), 15000, url)
       .then(tex => {
         this.perfLog(`HDRI ${key} download`, t0);
         const tPm = performance.now();
@@ -1918,9 +1963,9 @@ export class Game {
         if (key === 'night') this.envTexByEnv.city = baked;
         this.perfLog(`HDRI ${key} PMREM`, tPm);
       })
-      .catch(() => {
+      .catch((err) => {
         delete this.hdriLoadPromises[key];
-        console.warn(`[Apex GP] HDRI missing (${url}) — procedural sky used.`);
+        console.warn(`[Apex GP] HDRI unavailable (${url}) — procedural sky used:`, err);
       });
     this.hdriLoadPromises[key] = p;
     return p;
@@ -2593,16 +2638,29 @@ export class Game {
     }
     if (r.inWater && !r.airborne) vf *= Math.exp(-1.6 * dt);
     if (r.airborne) vf *= Math.exp(-0.06 * dt);
-    // steering (bicycle-ish with speed-sensitive lock + yaw clamp)
-    r.steerSmooth = lerp(r.steerSmooth, input.steer, 1 - Math.exp(-9 * dt));
+    // steering (bicycle-ish with progressive ramp, speed-sensitive curve & crisp return-to-center)
+    const isPlayerCar = r.isPlayer;
+    if (isPlayerCar) {
+      // Player: progressive attack ramp prevents tap-snaps; faster release returns smoothly to center.
+      const sens = clamp(this.save.steerSens || 1.0, 0.6, 1.4);
+      const shaped = Math.sign(input.steer) * Math.pow(Math.abs(clamp(input.steer, -1, 1)), 1.25) * clamp(sens, 0.65, 1.15);
+      const releasing = Math.abs(input.steer) < 0.05 || (Math.sign(input.steer) !== Math.sign(r.steerSmooth) && Math.abs(r.steerSmooth) > 0.05);
+      const rate = releasing ? 10.5 : 4.8;
+      r.steerSmooth = lerp(r.steerSmooth, shaped, 1 - Math.exp(-rate * dt));
+    } else {
+      r.steerSmooth = lerp(r.steerSmooth, input.steer, 1 - Math.exp(-9 * dt));
+    }
     const speedAbs = Math.abs(vf);
-    const steerMax = 0.62 / (1 + speedAbs * 0.045);
+    const steerMax = isPlayerCar
+      ? 0.50 / (1 + speedAbs * 0.072 + speedAbs * speedAbs * 0.0005)
+      : 0.62 / (1 + speedAbs * 0.045);
     const targetAngle = r.steerSmooth * steerMax;
-    r.steerAngle = lerp(r.steerAngle, targetAngle, 1 - Math.exp(-11 * dt));
+    r.steerAngle = lerp(r.steerAngle, targetAngle, 1 - Math.exp(-(isPlayerCar ? 8.5 : 11) * dt));
     let desiredYaw = (vf / spec.wheelbase) * Math.tan(r.steerAngle);
     if (r.airborne) desiredYaw *= 0.25;
     const hbBoost = input.handbrake && speedAbs > 7 ? 1.5 : 1;
-    const maxYaw = spec.turnRate * hbBoost * (0.45 + 0.55 * clamp(speedAbs / 9, 0, 1));
+    const hiSpeedScale = (isPlayerCar && !input.handbrake) ? 1 / (1 + Math.max(0, speedAbs - 18) * 0.018) : 1;
+    const maxYaw = spec.turnRate * hbBoost * hiSpeedScale * (0.45 + 0.55 * clamp(speedAbs / 9, 0, 1));
     desiredYaw = clamp(desiredYaw, -maxYaw, maxYaw);
     r.yawRate = desiredYaw;
     r.yaw += desiredYaw * dt;
@@ -2721,7 +2779,8 @@ export class Game {
     return {
       throttle: (k.has('ArrowUp') || k.has('KeyW') || this.touch.gas) ? 1 : 0,
       brake: (k.has('ArrowDown') || k.has('KeyS') || this.touch.brake) ? 1 : 0,
-      steer: clamp(((left ? 1 : 0) - (right ? 1 : 0)) * (this.save.steerSens || 1.0), -1.25, 1.25),
+      // Strictly normalized [-1, +1]; sensitivity & progressive ramp are applied inside stepRacer() for player only.
+      steer: clamp((left ? 1 : 0) - (right ? 1 : 0), -1, 1),
       handbrake: k.has('Space') || this.touch.hb,
       nitro: k.has('ShiftLeft') || k.has('ShiftRight') || this.touch.nitro,
     };
@@ -3624,23 +3683,13 @@ export class Game {
     this.clockStartMs = nowMs;
     const dt = clamp(rawDt, 0, 0.05);
     this.timeNow = performance.now();
-    // fps + adaptive resolution (keeps 60 FPS on modest integrated GPUs)
+    // FPS counter (single hysteretic dynamic resolution scaler lives below — avoids duplicate conflicting resizes!)
     this.fpsFrames++; this.fpsT += rawDt;
-    if (this.fpsT >= 0.75) {
+    if (this.fpsT >= 1.0) {
       this.fps = Math.round(this.fpsFrames / this.fpsT); this.fpsFrames = 0; this.fpsT = 0;
-      let pr = this.pixelRatio;
-      if (this.fps < 42 && pr > 0.85) pr = Math.max(0.8, pr * 0.85);
-      else if (this.fps >= 58 && pr < this.pixelRatioCap) pr = Math.min(this.pixelRatioCap, pr * 1.12 + 0.02);
-      if (Math.abs(pr - this.pixelRatio) > 0.01) {
-        this.pixelRatio = pr;
-        this.renderer.setPixelRatio(pr);
-        this.onResize();
-      }
-      if (this.fps < 28 && this.ctx && this.ctx.sun.shadow.mapSize.x > 1024) {
-        this.ctx.sun.shadow.mapSize.set(1024, 1024);
-        this.ctx.sun.shadow.map?.dispose();
-        this.ctx.sun.shadow.map = null;
-      }
+    }
+    if (this.save.quality === 'low' && this.renderer && (++this.shadowRefreshCounter % 4 === 0)) {
+      this.renderer.shadowMap.needsUpdate = true;
     }
 
     if (this.ctx) {
@@ -3671,55 +3720,36 @@ export class Game {
         if (ctx.birds && this.save.quality !== 'low') ctx.birds.update(dt, tSec, pCar, pSpeed);
         if (ctx.drifters && this.save.quality !== 'low') ctx.drifters.update(dt, tSec, this.activePreset.wind);
         ctx.rain.update(dt, this.camera.position, this.save.quality === 'low' ? 0 : this.activePreset.rain);
-        // Real-time CubeCamera reflection on player car only (tiered & motion-gated!)
-        // Low/Medium: OFF (HDRI PMREM only). High: 64px/18f. Ultra: 128px/12f. Skips updates when stopped.
-        const qCube = this.save.quality;
-        if (this.mode === 'race' && this.player && (qCube === 'high' || qCube === 'ultra')) {
-          const wantSize = qCube === 'ultra' ? 128 : 64;
-          if (!this.playerCubeRT || this.playerCubeRT.width !== wantSize) {
-            this.playerCubeRT?.dispose();
-            this.playerCubeRT = new THREE.WebGLCubeRenderTarget(wantSize, {
-              generateMipmaps: true,
-              minFilter: THREE.LinearMipmapLinearFilter,
-            });
-            this.playerCubeCam = new THREE.CubeCamera(1.2, 420, this.playerCubeRT);
-            this.lastCubePos.set(1e9, 0, 0);
-          }
-          const cadence = qCube === 'ultra' ? 12 : 18;
-          if (++this.cubeFrameCounter % cadence === 0 && this.playerCubeCam) {
-            const moved = this.player.pos.distanceToSquared(this.lastCubePos) > 2.25;
-            const turned = Math.abs(wrapAngle(this.player.yaw - this.lastCubeYaw)) > 0.1;
-            if (moved || turned) {
-              this.lastCubePos.copy(this.player.pos);
-              this.lastCubeYaw = this.player.yaw;
-              const pGroup = this.player.vis.group;
-              this.playerCubeCam.position.set(this.player.pos.x, this.player.pos.y + 1.0, this.player.pos.z);
-              pGroup.visible = false;
-              this.playerCubeCam.update(this.renderer, ctx.scene);
-              pGroup.visible = true;
-              this.player.vis.paintMat.envMap = this.playerCubeRT.texture;
-            }
-          }
-        } else if (this.player && (qCube === 'low' || qCube === 'medium') && this.player.vis.paintMat.envMap === this.playerCubeRT?.texture) {
+        // Keep BMW paint reflections on clean PMREM-convolved scene.environment across ALL quality presets.
+        // Binding a raw unconvolved CubeCamera texture directly distorted/darkened BMW door panels on High/Ultra
+        // AND cost 6 extra full-scene renders every 12-18 frames.
+        if (this.player && this.player.vis.paintMat.envMap !== null) {
           this.player.vis.paintMat.envMap = null;
-          // No needsUpdate = true here — avoids stalling the frame!
         }
-        // Automatic dynamic resolution scaling to keep integrated Radeon steady (target ~60 FPS, floor 0.75 DPR)
+        // Single hysteretic dynamic resolution scaler (avoids rapid resizing & EffectComposer reallocations).
         if (this.mode === 'race' && !this.paused && this.renderer) {
           this.autoDprAcc += dt;
           this.autoDprFrames++;
-          if (this.autoDprAcc >= 1.5) {
+          if (this.autoDprAcc >= 2.0) {
             const avgFps = this.autoDprFrames / this.autoDprAcc;
             this.autoDprAcc = 0; this.autoDprFrames = 0;
             const cur = this.pixelRatio;
-            if (avgFps < 42 && cur > 0.75) {
-              this.pixelRatio = Math.max(0.75, Math.round((cur - 0.15) * 20) / 20);
+            const minDpr = this.save.quality === 'low' ? 0.6 : 0.75;
+            const lowThresh = this.save.quality === 'low' ? 30 : 42;
+            if (avgFps < lowThresh && cur > minDpr + 0.02) {
+              this.autoDprGoodWindows = 0;
+              this.pixelRatio = Math.max(minDpr, Math.round((cur - 0.1) * 20) / 20);
               this.renderer.setPixelRatio(this.pixelRatio);
               this.onResize();
-            } else if (avgFps > 57 && cur < this.pixelRatioCap) {
-              this.pixelRatio = Math.min(this.pixelRatioCap, Math.round((cur + 0.1) * 20) / 20);
-              this.renderer.setPixelRatio(this.pixelRatio);
-              this.onResize();
+            } else if (avgFps > 54 && cur < this.pixelRatioCap - 0.02) {
+              if (++this.autoDprGoodWindows >= 2) {
+                this.autoDprGoodWindows = 0;
+                this.pixelRatio = Math.min(this.pixelRatioCap, Math.round((cur + 0.05) * 20) / 20);
+                this.renderer.setPixelRatio(this.pixelRatio);
+                this.onResize();
+              }
+            } else {
+              this.autoDprGoodWindows = 0;
             }
           }
         }
