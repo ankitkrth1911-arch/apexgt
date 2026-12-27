@@ -1964,16 +1964,20 @@ export function buildGlbCar(carId: CarId, color: number, wheelStyle = 0, rimColo
       if (isPaintByMat || isPaintByMesh) {
         if (!paintMat) {
           const base = mt as THREE.MeshStandardMaterial;
+          // Per-model calibrated automotive paint preserving source aoMap & doubleSided panels
+          const cal =
+            carId === 'sports'  ? { metalness: 0.42, roughness: 0.20, clearcoat: 1.0,  clearcoatRoughness: 0.05, envMapIntensity: 1.15 } :
+            carId === 'muscle'  ? { metalness: 0.32, roughness: 0.24, clearcoat: 0.9,  clearcoatRoughness: 0.08, envMapIntensity: 1.05 } :
+            carId === 'truck'   ? { metalness: 0.48, roughness: 0.18, clearcoat: 1.0,  clearcoatRoughness: 0.05, envMapIntensity: 1.15 } :
+                                  { metalness: 0.46, roughness: 0.30, clearcoat: 0.75, clearcoatRoughness: 0.12, envMapIntensity: 1.1 };
           paintMat = new THREE.MeshPhysicalMaterial({
             color: new THREE.Color(color),
             map: base.map ?? null,
             normalMap: base.normalMap ?? null,
+            aoMap: base.aoMap ?? null,
+            aoMapIntensity: base.aoMap ? (base.aoMapIntensity ?? 0.85) : 0,
             roughnessMap: getPaintRoughTexture(),
-            metalness: 0.58,
-            roughness: 0.24,
-            clearcoat: 1.0,
-            clearcoatRoughness: 0.06,
-            envMapIntensity: 1.2,
+            ...cal,
             side: base.side ?? THREE.DoubleSide,
           });
         }

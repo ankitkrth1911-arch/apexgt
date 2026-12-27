@@ -650,6 +650,7 @@ export class Game {
           <div id="loading-bar" style="width:0%;height:100%;background:linear-gradient(90deg,#ff6a26,#ffb347);transition:width .18s ease"></div>
         </div>
         <div id="loading-pct" style="font-family:Rajdhani,sans-serif;font-size:13px;letter-spacing:.12em;color:#93a7bd;margin-top:6px">0%</div>
+        <button id="loading-retry" class="menu-btn primary hidden" style="margin-top:14px;min-width:140px">Retry</button>
       </div>
     </div>`;
   }
@@ -671,7 +672,20 @@ export class Game {
     if (bar) bar.style.width = `${Math.round(clamp(pct, 0, 100))}%`;
     if (pc) pc.textContent = `${Math.round(clamp(pct, 0, 100))}%`;
   }
-  private hideLoading() { this.el('loading').classList.add('hidden'); }
+  private showLoadingError(msg: string, onRetry: () => void) {
+    this.showLoading(msg, 0);
+    const btn = this.root.querySelector('#loading-retry') as HTMLButtonElement | null;
+    if (!btn) return;
+    btn.classList.remove('hidden');
+    btn.onclick = () => {
+      btn.classList.add('hidden');
+      onRetry();
+    };
+  }
+  private hideLoading() {
+    this.root.querySelector('#loading-retry')?.classList.add('hidden');
+    this.el('loading').classList.add('hidden');
+  }
   private async nextFrame() { await new Promise<void>(r => requestAnimationFrame(() => r())); }
 
   private saveNow() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(this.save)); } catch { /* ignore */ } }
@@ -1169,6 +1183,9 @@ export class Game {
           return;
         }
         this.refreshShowcaseCar();
+      }).catch(() => {
+        if (gen !== this.selectionGen) return;
+        this.setPreviewStatus(`Could not load ${CARS[targetId].name}`, true);
       });
       this.rebuildMenuPreview(true);
       return;
@@ -1287,6 +1304,9 @@ export class Game {
         }
         void gen;
         this.rebuildMenuPreview(true);
+      }).catch(() => {
+        if (pGen !== this.previewGen) return;
+        this.setPreviewStatus(`Could not load ${CARS[carId].name}`, true);
       });
       return;
     }
@@ -1380,6 +1400,11 @@ export class Game {
       this.refreshShowcaseCar();
       this.audio.beep(660, 0.1, 0.08, 'sine');
       this.renderGarage();
+    }).catch(() => {
+      if (gen !== this.selectionGen) return;
+      this.save.carId = prevId;
+      this.el('garage-note').textContent = `Could not load ${CARS[id].name}. Kept previous selection.`;
+      this.setPreviewStatus(`Could not load ${CARS[id].name}`, true);
     });
   }
 
@@ -1854,10 +1879,12 @@ export class Game {
         this.scheduleIdleCarPrefetch(queue.slice(1));
         return;
       }
-      void this.loadCarAsset(next).finally(() => {
-        if (this.mode === 'menu' && this.ctx) this.populateMissingMenuAi(this.ctx);
-        this.scheduleIdleCarPrefetch(queue.slice(1));
-      });
+      void this.loadCarAsset(next)
+        .catch(() => { /* optional idle prefetch: retry on next explicit selection */ })
+        .finally(() => {
+          if (this.mode === 'menu' && this.ctx) this.populateMissingMenuAi(this.ctx);
+          this.scheduleIdleCarPrefetch(queue.slice(1));
+        });
     };
     const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
     if (typeof ric === 'function') ric(run, { timeout: 2500 });
@@ -1889,12 +1916,12 @@ export class Game {
       const pct = Math.min(85, Math.round(5 + (carDone ? 40 : 0) + envPct * 0.4));
       this.setLoadingProgress(msg, pct);
     };
-    await Promise.all([
-      this.loadCarAsset(this.save.carId).finally(() => { carDone = true; syncPct(`Loaded ${CARS[this.save.carId].name}`); }),
+    await Promise.allSettled([
+      this.loadCarAsset(this.save.carId).then(() => { carDone = true; syncPct(`Loaded ${CARS[this.save.carId].name}`); }),
       this.ensureEnvAssets(startEnv, (stage, pct) => { envPct = pct; syncPct(stage); }),
     ]);
     if (!realCarTemplates[this.save.carId]) {
-      this.showLoading(`Could not load ${CARS[this.save.carId].name} — check network & refresh`, 0);
+      this.showLoadingError(`Failed to load ${CARS[this.save.carId].name} — check connection and retry.`, () => { void this.init(); });
       return;
     }
     this.perfLog('initial car + env assets', tAssets);
@@ -1929,16 +1956,31 @@ export class Game {
     if (realCarTemplates[targetId]) return;
     const inflight = this.carLoadPromises[targetId];
     if (inflight) return inflight;
+    const url = CAR_GLB_PATHS[targetId];
     const t0 = performance.now();
-    const p = this.withTimeout(this.getGltf().loadAsync(CAR_GLB_PATHS[targetId]), 20000, CAR_GLB_PATHS[targetId])
-      .then(g => {
-        realCarTemplates[targetId] = g.scene;
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 20000);
+    const p = (async () => {
+      try {
+        const res = await fetch(url, { signal: ctrl.signal });
+        if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
+        const buf = await res.arrayBuffer();
+        const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+          this.getGltf().parse(buf, '', resolve, reject);
+        });
+        realCarTemplates[targetId] = gltf.scene;
         this.perfLog(`car GLB ${targetId}`, t0);
-      })
-      .catch((err) => {
+      } catch (err) {
         delete this.carLoadPromises[targetId];
-        console.warn(`[Apex GP] Failed to load car GLB (${CAR_GLB_PATHS[targetId]}):`, err);
-      });
+        const msg = err instanceof DOMException && err.name === 'AbortError'
+          ? `Timeout after 20000ms loading ${url}`
+          : err instanceof Error ? err.message : String(err);
+        console.warn(`[Apex GP] Failed to load car GLB (${url}): ${msg}`);
+        throw new Error(msg);
+      } finally {
+        window.clearTimeout(timer);
+      }
+    })();
     this.carLoadPromises[targetId] = p;
     return p;
   }
@@ -2192,10 +2234,17 @@ export class Game {
       this.showLoading(`Preparing ${ENVS[cfg.track].name}`, 12);
       // Load only the player's car + unique AI car models actually on this race grid + selected track assets.
       const requiredCars = Array.from(new Set<CarId>([this.save.carId, ...AI_DEFS.map(d => d.car)]));
-      await Promise.all([
+      const results = await Promise.allSettled([
         ...requiredCars.map(id => this.loadCarAsset(id)),
         this.ensureEnvAssets(cfg.track, (stage, pct) => this.setLoadingProgress(stage, pct)),
       ]);
+      const missingCar = requiredCars.find(id => !realCarTemplates[id]);
+      if (missingCar) {
+        const failed = results.find(r => r.status === 'rejected') as PromiseRejectedResult | undefined;
+        console.warn('[Apex GP] Race load failed:', failed?.reason ?? missingCar);
+        this.showLoadingError(`Failed to load ${CARS[missingCar].name} — check connection and retry.`, () => { void this.startRace(level); });
+        return;
+      }
       this.setLoadingProgress('Building track & physics', 90);
       await this.nextFrame();
       this.teardownScene();
