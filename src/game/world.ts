@@ -1733,6 +1733,25 @@ export function buildScene(envId: EnvId, waterRes = 1024): SceneContext {
   };
 }
 
+/** Marks geometries, materials and textures belonging to a cached GLB template so disposal never frees shared GPU resources. */
+export function markSharedTemplate(root: THREE.Object3D) {
+  root.traverse(o => {
+    const mesh = o as THREE.Mesh;
+    if (mesh.geometry) mesh.geometry.userData.__sharedTemplate = true;
+    const markMat = (x: any) => {
+      if (!x) return;
+      if (x.userData) x.userData.__sharedTemplate = true;
+      for (const k of ['map', 'emissiveMap', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'clearcoatRoughnessMap']) {
+        const tx = x[k];
+        if (tx?.userData) tx.userData.__sharedTemplate = true;
+      }
+    };
+    const m = (mesh as any).material;
+    if (Array.isArray(m)) m.forEach(markMat);
+    else markMat(m);
+  });
+}
+
 export function disposeScene(scene: THREE.Scene) {
   const cached = new Set<THREE.Texture>();
   for (const s of Object.values(realTextures)) {
@@ -1743,12 +1762,12 @@ export function disposeScene(scene: THREE.Scene) {
   scene.traverse(o => {
     if ((o as any).isReflector) (o as any).getRenderTarget?.().dispose();
     const mesh = o as THREE.Mesh;
-    if (mesh.geometry) mesh.geometry.dispose();
+    if (mesh.geometry && !mesh.geometry.userData?.__sharedTemplate) mesh.geometry.dispose();
     const disposeMat = (x: any) => {
-      if (!x) return;
+      if (!x || x.userData?.__sharedTemplate) return;
       for (const k of ['map', 'emissiveMap', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'clearcoatRoughnessMap']) {
         const tx = x[k];
-        if (tx && typeof tx.dispose === 'function' && !cached.has(tx)) tx.dispose();
+        if (tx && typeof tx.dispose === 'function' && !cached.has(tx) && !tx.userData?.__sharedTemplate) tx.dispose();
       }
       x.dispose?.();
     };

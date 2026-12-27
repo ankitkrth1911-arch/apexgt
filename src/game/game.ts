@@ -10,7 +10,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   CARS, CAR_ORDER, PAINTS, ENVS, buildScene, disposeScene, setCarPaint,
-  ParticleSystem, clamp, lerp, wrapAngle, mulberry32, buildEnvironmentScene, addFresnelRim, makeRockGeometry, rockMaterial, TyreTracks, flameMatBack, flameMatUp, realTextures, realRockTemplates, buildGlbCar, applyCarPaintFinish, realCarTemplates, CAR_GLB_PATHS, realTreeTemplate, realBushTemplate, realFernTemplate, WHEEL_STYLES,
+  ParticleSystem, clamp, lerp, wrapAngle, mulberry32, buildEnvironmentScene, addFresnelRim, makeRockGeometry, rockMaterial, TyreTracks, flameMatBack, flameMatUp, realTextures, realRockTemplates, buildGlbCar, applyCarPaintFinish, markSharedTemplate, realCarTemplates, CAR_GLB_PATHS, realTreeTemplate, realBushTemplate, realFernTemplate, WHEEL_STYLES,
   type CarId, type CarSpec, type EnvId, type SceneContext, type CarVisual, type TrackData,
 } from './world';
 import { AudioEngine } from './audio';
@@ -1776,10 +1776,14 @@ export class Game {
   private disposeObject(obj: THREE.Object3D) {
     obj.traverse(o => {
       const m = o as THREE.Mesh;
-      if (m.geometry) m.geometry.dispose();
+      if (m.geometry && !m.geometry.userData?.__sharedTemplate) m.geometry.dispose();
+      const disposeMat = (x: any) => {
+        if (!x || x.userData?.__sharedTemplate) return;
+        x.dispose?.();
+      };
       const mat = (m as any).material;
-      if (Array.isArray(mat)) mat.forEach((x: any) => { if (x.map && !('__shared' in x.map)) { /* rim cache may be shared; second dispose is harmless */ } x.dispose?.(); });
-      else if (mat) mat.dispose?.();
+      if (Array.isArray(mat)) mat.forEach(disposeMat);
+      else disposeMat(mat);
     });
   }
 
@@ -1969,6 +1973,7 @@ export class Game {
         const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
           this.getGltf().parse(buf, '', resolve, reject);
         });
+        markSharedTemplate(gltf.scene);
         realCarTemplates[targetId] = gltf.scene;
         this.perfLog(`car GLB ${targetId} parse+decode`, tParse);
       } catch (err) {
@@ -2094,8 +2099,8 @@ export class Game {
         wrap.scale.setScalar(2 / (Math.max(size.x, size.y, size.z) || 1));
         return wrap;
       };
-      if (!realRockTemplates.rock07) tasks.push(loadRock('/assets/models/rock_07/rock_07_1k.gltf').then(r => { realRockTemplates.rock07 = r; }).catch(() => {}));
-      if (!realRockTemplates.stone01) tasks.push(loadRock('/assets/models/stone_01/stone_01_1k.gltf').then(r => { realRockTemplates.stone01 = r; }).catch(() => {}));
+      if (!realRockTemplates.rock07) tasks.push(loadRock('/assets/models/rock_07/rock_07_1k.gltf').then(r => { markSharedTemplate(r); realRockTemplates.rock07 = r; }).catch(() => {}));
+      if (!realRockTemplates.stone01) tasks.push(loadRock('/assets/models/stone_01/stone_01_1k.gltf').then(r => { markSharedTemplate(r); realRockTemplates.stone01 = r; }).catch(() => {}));
       if (!realTreeTemplate.scene) {
         tasks.push(gltfLoader.loadAsync('/assets/models/pine-tree.glb').then(g => {
           const root = g.scene;
@@ -2106,11 +2111,12 @@ export class Game {
           root.position.set(-tcenter.x, -box.min.y, -tcenter.z);
           wrap.add(root);
           wrap.scale.setScalar(1 / Math.max(tsize.y, 0.001));
+          markSharedTemplate(wrap);
           realTreeTemplate.scene = wrap;
         }).catch(() => { console.warn('[Apex GP] pine-tree.glb missing — procedural pines used.'); }));
       }
-      if (!realBushTemplate.scene) tasks.push(gltfLoader.loadAsync('/assets/models/bush/anthurium_botany_01_1k.gltf').then(g => { realBushTemplate.scene = g.scene; }).catch(() => {}));
-      if (!realFernTemplate.scene) tasks.push(gltfLoader.loadAsync('/assets/models/fern/fern_02_1k.gltf').then(g => { realFernTemplate.scene = g.scene; }).catch(() => {}));
+      if (!realBushTemplate.scene) tasks.push(gltfLoader.loadAsync('/assets/models/bush/anthurium_botany_01_1k.gltf').then(g => { markSharedTemplate(g.scene); realBushTemplate.scene = g.scene; }).catch(() => {}));
+      if (!realFernTemplate.scene) tasks.push(gltfLoader.loadAsync('/assets/models/fern/fern_02_1k.gltf').then(g => { markSharedTemplate(g.scene); realFernTemplate.scene = g.scene; }).catch(() => {}));
       tasks.push(this.loadHdriOnce('forest', '/assets/hdri/forest.hdr'));
     }
 
