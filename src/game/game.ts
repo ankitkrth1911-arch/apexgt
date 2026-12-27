@@ -3730,12 +3730,18 @@ export class Game {
     this.smoke?.setScale(scale); this.sparks?.setScale(scale);
   }
 
+  private physAcc = 0;
+  private frameSamples: number[] = [];
   private tick() {
     const nowMs = performance.now();
     const rawDt = this.clockStartMs === 0 ? 0 : (nowMs - this.clockStartMs) / 1000;
     this.clockStartMs = nowMs;
+    // Real wall-clock delta (capped at 0.25s so tab switches never jump minutes):
+    // drives countdown, race timer, lap timer, finish delay & auto-DPR accurately even at 5-15 FPS!
+    const wallDt = clamp(rawDt, 0, 0.25);
+    // Clamped render/animation delta keeps visual effects & camera smoothing stable on spikes.
     const dt = clamp(rawDt, 0, 0.05);
-    this.timeNow = performance.now();
+    this.timeNow = nowMs;
     // FPS counter (single hysteretic dynamic resolution scaler lives below — avoids duplicate conflicting resizes!)
     this.fpsFrames++; this.fpsT += rawDt;
     if (this.fpsT >= 1.0) {
@@ -3779,9 +3785,9 @@ export class Game {
         if (this.player && this.player.vis.paintMat.envMap !== null) {
           this.player.vis.paintMat.envMap = null;
         }
-        // Single hysteretic dynamic resolution scaler (avoids rapid resizing & EffectComposer reallocations).
+        // Single hysteretic dynamic resolution scaler using REAL wall-clock elapsed time!
         if (this.mode === 'race' && !this.paused && this.renderer) {
-          this.autoDprAcc += dt;
+          this.autoDprAcc += wallDt;
           this.autoDprFrames++;
           if (this.autoDprAcc >= 2.0) {
             const avgFps = this.autoDprFrames / this.autoDprAcc;
@@ -3854,9 +3860,9 @@ export class Game {
       if (this.constructionMat) this.constructionMat.emissiveIntensity = (Math.sin(this.timeNow * 0.008) > 0 ? 2.6 : 0.25);
 
       if (this.mode === 'menu') {
-        this.menuAngle += dt * (this.screen === 'garage' ? 0.34 : 0.09);
+        this.menuAngle += wallDt * (this.screen === 'garage' ? 0.34 : 0.09);
         this.updateMenuCamera(dt);
-        this.tickMenuPreview(dt);
+        this.tickMenuPreview(wallDt);
         for (const r of this.racers) {
           r.vel.set(0, 0, 0);
           r.vis.group.position.set(r.pos.x, r.pos.y, r.pos.z);
@@ -3868,11 +3874,12 @@ export class Game {
         const pl = this.player!;
         if (!this.paused) {
           if (this.raceState === 'countdown') {
-            this.countdownT -= dt;
+            this.countdownT -= wallDt;
             this.updateCountdownUI();
             if (this.countdownT <= 0.2) {
               this.raceState = 'running';
               this.raceTime = 0;
+              this.physAcc = 0;
               this.audio.beep(1175, 0.3, 0.11, 'square');
               this.showMessage('GO!', this.raceCfg ? `${this.raceCfg.name} · ${this.raceCfg.laps} laps` : '', 1.6);
             }
@@ -3888,17 +3895,20 @@ export class Game {
             this.computePositions();
             this.updateTraffic(dt);
           } else {
-            this.raceTime += dt;
-            const steps = Math.min(3, Math.max(1, Math.ceil(dt / 0.0167)));
-            const sdt = dt / steps;
-            for (let sIdx = 0; sIdx < steps; sIdx++) {
+            // Accurate real-time wall-clock race timer (independent of frame-rate dips!)
+            this.raceTime += wallDt;
+            // Fixed-step physics accumulator (1/60s step, bounded catch-up max 4 steps = 0.067s)
+            const FIXED_DT = 1 / 60;
+            this.physAcc = Math.min(this.physAcc + wallDt, FIXED_DT * 4);
+            while (this.physAcc >= FIXED_DT) {
+              this.physAcc -= FIXED_DT;
               for (const r of this.racers) {
                 let inp: RaceInput;
                 if (r.isPlayer && this.raceState === 'running') inp = this.player === r ? this.playerInput() : zeroInput();
-                else if (r.isPlayer) inp = this.playerInput(); // finished: hand control back after results? keep AI below
-                else inp = this.aiInput(r, sdt);
-                if (r.isPlayer && this.raceState === 'finished') inp = this.aiInput(r, sdt);
-                this.stepRacer(r, inp, sdt);
+                else if (r.isPlayer) inp = this.playerInput();
+                else inp = this.aiInput(r, FIXED_DT);
+                if (r.isPlayer && this.raceState === 'finished') inp = this.aiInput(r, FIXED_DT);
+                this.stepRacer(r, inp, FIXED_DT);
               }
               this.collideAll();
             }
@@ -3959,7 +3969,7 @@ export class Game {
               this.showMessage('VEHICLE DESTROYED', 'Press T to restart · R to recover (progress saved)', 5.0);
             }
             if (this.raceState === 'finished') {
-              this.finishDelay -= dt;
+              this.finishDelay -= wallDt;
               if (this.finishDelay <= 0 && !this.resultsDone) this.finalizeResults();
             }
           }
@@ -3992,8 +4002,37 @@ export class Game {
       }
     }
     if (this.ctx) {
+      const tRend = import.meta.env.DEV ? performance.now() : 0;
       if (this.composer && this.save.quality !== 'low') this.composer.render();
       else this.renderer.render(this.ctx.scene, this.camera);
+      if (import.meta.env.DEV && rawDt > 0) {
+        const frameMs = rawDt * 1000;
+        const renderMs = performance.now() - tRend;
+        this.frameSamples.push(frameMs);
+        if (this.frameSamples.length > 120) this.frameSamples.shift();
+        if (this.frameSamples.length % 30 === 0) {
+          const sorted = [...this.frameSamples].sort((a, b) => a - b);
+          const avg = sorted.reduce((a, b) => a + b, 0) / sorted.length;
+          const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
+          const worst = sorted[sorted.length - 1];
+          const info = this.renderer.info;
+          (window as unknown as Record<string, unknown>).__APEX_PERF_LIVE__ = {
+            fps: +(1000 / Math.max(avg, 0.1)).toFixed(1),
+            avgFrameMs: +avg.toFixed(2),
+            p95FrameMs: +p95.toFixed(2),
+            worstFrameMs: +worst.toFixed(2),
+            renderMs: +renderMs.toFixed(2),
+            drawCalls: info.render.calls,
+            triangles: info.render.triangles,
+            geometries: info.memory.geometries,
+            textures: info.memory.textures,
+            pixelRatio: this.pixelRatio,
+            quality: this.save.quality,
+            countdownT: +this.countdownT.toFixed(2),
+            raceTime: +this.raceTime.toFixed(2),
+          };
+        }
+      }
     }
   }
 
