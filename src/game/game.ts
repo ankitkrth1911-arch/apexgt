@@ -10,7 +10,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   CARS, CAR_ORDER, PAINTS, ENVS, buildScene, disposeScene, setCarPaint,
-  ParticleSystem, clamp, lerp, wrapAngle, mulberry32, buildEnvironmentScene, addFresnelRim, makeRockGeometry, rockMaterial, TyreTracks, flameMatBack, flameMatUp, realTextures, realRockTemplates, buildGlbCar, realCarTemplates, CAR_GLB_PATHS, realTreeTemplate, realBushTemplate, realFernTemplate, WHEEL_STYLES,
+  ParticleSystem, clamp, lerp, wrapAngle, mulberry32, buildEnvironmentScene, addFresnelRim, makeRockGeometry, rockMaterial, TyreTracks, flameMatBack, flameMatUp, realTextures, realRockTemplates, buildGlbCar, applyCarPaintFinish, realCarTemplates, CAR_GLB_PATHS, realTreeTemplate, realBushTemplate, realFernTemplate, WHEEL_STYLES,
   type CarId, type CarSpec, type EnvId, type SceneContext, type CarVisual, type TrackData,
 } from './world';
 import { AudioEngine } from './audio';
@@ -1166,10 +1166,7 @@ export class Game {
     if (old.spec.id === targetId) {
       const pm = old.vis.paintMat;
       pm.color.setHex(this.garageColor);
-      pm.clearcoat = finish === 'matte' ? 0.0 : 1.0;
-      pm.clearcoatRoughness = finish === 'matte' ? 0.85 : finish === 'metallic' ? 0.04 : 0.08;
-      pm.metalness = finish === 'matte' ? 0.12 : finish === 'metallic' ? 0.82 : 0.55;
-      pm.roughness = finish === 'matte' ? 0.68 : finish === 'metallic' ? 0.18 : 0.24;
+      applyCarPaintFinish(pm, targetId, finish);
       this.rebuildMenuPreview(false);
       return;
     }
@@ -1327,11 +1324,8 @@ export class Game {
       this.setPreviewStatus(`Could not load ${CARS[carId].name}`, true);
       return;
     }
-    // Apply paint finish visually
-    vis.paintMat.clearcoat = finish === 'matte' ? 0.0 : 1.0;
-    vis.paintMat.clearcoatRoughness = finish === 'matte' ? 0.85 : finish === 'metallic' ? 0.04 : 0.08;
-    vis.paintMat.metalness = finish === 'matte' ? 0.12 : finish === 'metallic' ? 0.82 : 0.55;
-    vis.paintMat.roughness = finish === 'matte' ? 0.68 : finish === 'metallic' ? 0.18 : 0.24;
+    // Apply paint finish as a controlled modifier over the car's calibrated base profile
+    applyCarPaintFinish(vis.paintMat, carId, finish);
     vis.group.name = 'previewCar';
     vis.group.position.set(0, 0, 0);
     vis.contactShadow.position.y = 0.015;
@@ -1962,18 +1956,25 @@ export class Game {
     const timer = window.setTimeout(() => ctrl.abort(), 20000);
     const p = (async () => {
       try {
+        // Stage 1 & 2: AbortController genuinely cancels network fetch + body download on timeout.
         const res = await fetch(url, { signal: ctrl.signal });
         if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
+        this.perfLog(`car GLB ${targetId} fetch`, t0);
+        const tDl = performance.now();
         const buf = await res.arrayBuffer();
+        window.clearTimeout(timer); // Clear network timeout before parsing (parse/Draco cannot be aborted mid-flight).
+        this.perfLog(`car GLB ${targetId} download`, tDl);
+        // Stage 3 & 4: Parse GLB & decode Draco geometry (non-cancellable once bytes arrive).
+        const tParse = performance.now();
         const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
           this.getGltf().parse(buf, '', resolve, reject);
         });
         realCarTemplates[targetId] = gltf.scene;
-        this.perfLog(`car GLB ${targetId}`, t0);
+        this.perfLog(`car GLB ${targetId} parse+decode`, tParse);
       } catch (err) {
         delete this.carLoadPromises[targetId];
         const msg = err instanceof DOMException && err.name === 'AbortError'
-          ? `Timeout after 20000ms loading ${url}`
+          ? `Network timeout after 20000ms loading ${url}`
           : err instanceof Error ? err.message : String(err);
         console.warn(`[Apex GP] Failed to load car GLB (${url}): ${msg}`);
         throw new Error(msg);
@@ -2286,10 +2287,7 @@ export class Game {
       const cos = this.save.cosmetics;
       this.smokeColor.setHex(cos.smoke || 0xb8bcc2);
       const pm = this.player.vis.paintMat;
-      pm.clearcoat = cos.finish === 'matte' ? 0.0 : 1.0;
-      pm.clearcoatRoughness = cos.finish === 'matte' ? 0.85 : cos.finish === 'metallic' ? 0.04 : 0.08;
-      pm.metalness = cos.finish === 'matte' ? 0.12 : cos.finish === 'metallic' ? 0.82 : 0.55;
-      pm.roughness = cos.finish === 'matte' ? 0.68 : cos.finish === 'metallic' ? 0.18 : 0.24;
+      applyCarPaintFinish(pm, this.player.spec.id, cos.finish);
       // Projector headlight SpotLight + volumetric beam cones (cached to avoid per-frame traverse!)
       const spot = new THREE.SpotLight(cos.headlight || 0xffe8bf, ENVS[cfg.track].headlight, 150, 0.5, 0.55, 1.35);
       spot.position.set(0, 0.9, 1.6);

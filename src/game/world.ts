@@ -1910,6 +1910,42 @@ export const CAR_GLB_PATHS: Record<CarId, string> = {
   formula: '/assets/models/cars/bmw_m4_gt3.glb',
 };
 
+export type PaintFinish = 'gloss' | 'matte' | 'metallic';
+
+/** Per-model calibrated base automotive paint profiles matching the 4 approved BMW GLBs. */
+export const CAR_PAINT_PROFILES: Record<CarId, {
+  metalness: number; roughness: number; clearcoat: number; clearcoatRoughness: number; envMapIntensity: number;
+}> = {
+  sports:  { metalness: 0.42, roughness: 0.20, clearcoat: 1.0,  clearcoatRoughness: 0.05, envMapIntensity: 1.15 }, // M4 Competition
+  muscle:  { metalness: 0.32, roughness: 0.24, clearcoat: 0.9,  clearcoatRoughness: 0.08, envMapIntensity: 1.05 }, // M3 E36
+  truck:   { metalness: 0.48, roughness: 0.18, clearcoat: 1.0,  clearcoatRoughness: 0.05, envMapIntensity: 1.15 }, // i4 M50
+  formula: { metalness: 0.46, roughness: 0.30, clearcoat: 0.75, clearcoatRoughness: 0.12, envMapIntensity: 1.10 }, // M4 GT3 EVO
+};
+
+/** Applies cosmetic finish as a controlled modifier over the car's calibrated base profile. */
+export function applyCarPaintFinish(pm: THREE.MeshPhysicalMaterial, carId: CarId, finish: PaintFinish) {
+  const base = CAR_PAINT_PROFILES[carId] ?? CAR_PAINT_PROFILES.sports;
+  if (finish === 'matte') {
+    pm.clearcoat = 0.0;
+    pm.clearcoatRoughness = 0.85;
+    pm.metalness = +(base.metalness * 0.25).toFixed(3);
+    pm.roughness = Math.max(0.64, +(base.roughness + 0.42).toFixed(3));
+    pm.envMapIntensity = +(base.envMapIntensity * 0.55).toFixed(3);
+  } else if (finish === 'metallic') {
+    pm.clearcoat = 1.0;
+    pm.clearcoatRoughness = Math.max(0.03, +(base.clearcoatRoughness * 0.75).toFixed(3));
+    pm.metalness = Math.min(0.86, +(base.metalness + 0.28).toFixed(3));
+    pm.roughness = Math.max(0.14, +(base.roughness * 0.85).toFixed(3));
+    pm.envMapIntensity = +(base.envMapIntensity * 1.15).toFixed(3);
+  } else {
+    pm.clearcoat = base.clearcoat;
+    pm.clearcoatRoughness = base.clearcoatRoughness;
+    pm.metalness = base.metalness;
+    pm.roughness = base.roughness;
+    pm.envMapIntensity = base.envMapIntensity;
+  }
+}
+
 /**
  * Normalizes any Sketchfab Y-up GLB car into Apex GP car space (front +Z, up +Y, ground at y=0, length ~4.6 m).
  * Enhances clearcoat paint, glass, headlights/taillights, and binds separable 3DWheel pivots when present.
@@ -1964,19 +2000,16 @@ export function buildGlbCar(carId: CarId, color: number, wheelStyle = 0, rimColo
       if (isPaintByMat || isPaintByMesh) {
         if (!paintMat) {
           const base = mt as THREE.MeshStandardMaterial;
-          // Per-model calibrated automotive paint preserving source aoMap & doubleSided panels
-          const cal =
-            carId === 'sports'  ? { metalness: 0.42, roughness: 0.20, clearcoat: 1.0,  clearcoatRoughness: 0.05, envMapIntensity: 1.15 } :
-            carId === 'muscle'  ? { metalness: 0.32, roughness: 0.24, clearcoat: 0.9,  clearcoatRoughness: 0.08, envMapIntensity: 1.05 } :
-            carId === 'truck'   ? { metalness: 0.48, roughness: 0.18, clearcoat: 1.0,  clearcoatRoughness: 0.05, envMapIntensity: 1.15 } :
-                                  { metalness: 0.46, roughness: 0.30, clearcoat: 0.75, clearcoatRoughness: 0.12, envMapIntensity: 1.1 };
+          // Preserve source PBR maps (roughnessMap, metalnessMap, normalMap, aoMap, map) & doubleSided panels
+          const cal = CAR_PAINT_PROFILES[carId] ?? CAR_PAINT_PROFILES.sports;
           paintMat = new THREE.MeshPhysicalMaterial({
             color: new THREE.Color(color),
             map: base.map ?? null,
             normalMap: base.normalMap ?? null,
             aoMap: base.aoMap ?? null,
             aoMapIntensity: base.aoMap ? (base.aoMapIntensity ?? 0.85) : 0,
-            roughnessMap: getPaintRoughTexture(),
+            roughnessMap: base.roughnessMap ?? getPaintRoughTexture(),
+            metalnessMap: base.metalnessMap ?? null,
             ...cal,
             side: base.side ?? THREE.DoubleSide,
           });
