@@ -296,7 +296,7 @@ export class Game {
   private cubeFrameCounter = 0;
   private lastCubePos = new THREE.Vector3(1e9, 0, 0);
   private lastCubeYaw = 0;
-  private autoDprAcc = 0;
+  private autoDprStartMs = 0;
   private autoDprFrames = 0;
   private particleRate = 1;
   private composer: EffectComposer | null = null;
@@ -3440,7 +3440,7 @@ export class Game {
     }
   }
 
-  private hudLast = { pos: '', lap: '', time: '', laptime: '', best: '', last: '', speed: '', unit: '', cond: '', gear: '', nitroVal: '', dmgVal: '', heatVal: '' };
+  private hudLast = { pos: '', lap: '', time: '', laptime: '', best: '', last: '', speed: '', unit: '', cond: '', gear: '', nitroVal: '', dmgVal: '', heatVal: '', rpmPct: -1, nitroPct: -1, dmgPct: -1, heatPct: -1, nitroLow: false, nitroFull: false, driftOn: false, driftTxt: '', wrongOn: false, fpsTxt: '' };
   private updateHUD() {
     const p = this.player; if (!p || !this.raceCfg) return;
     const h = this.hudLast;
@@ -3475,23 +3475,34 @@ export class Game {
       this.lastGear = gear;
     }
     const rpm = kmh < 2 ? 0.12 + p.input.throttle * 0.25 : 0.22 + ((kmh / gearBand) % 1) * 0.72;
-    this.el('hud-rpm').style.left = `${clamp(rpm, 0, 1) * 100}%`;
-    this.el('nitro-fill').style.width = `${p.nitro}%`;
+    const rpmPct = Math.round(clamp(rpm, 0, 1) * 200) * 0.5;
+    if (h.rpmPct !== rpmPct) { h.rpmPct = rpmPct; this.el('hud-rpm').style.left = `${rpmPct}%`; }
+    const nitroPct = Math.round(clamp(p.nitro, 0, 100) * 2) * 0.5;
+    if (h.nitroPct !== nitroPct) { h.nitroPct = nitroPct; this.el('nitro-fill').style.width = `${nitroPct}%`; }
     const nvStr = `${Math.round(p.nitro)}%`;
     if (h.nitroVal !== nvStr) { h.nitroVal = nvStr; this.el('nitro-val').textContent = nvStr; }
-    this.el('nitro-meter').classList.toggle('low', p.nitro < 18);
-    this.el('nitro-fill').classList.toggle('nitro-flash', p.nitro >= 99);
-    this.el('damage-fill').style.width = `${p.damage}%`;
-    this.el('heat-fill').style.width = `${clamp(p.heat, 0, 100)}%`;
+    const nitroLow = p.nitro < 18;
+    if (h.nitroLow !== nitroLow) { h.nitroLow = nitroLow; this.el('nitro-meter').classList.toggle('low', nitroLow); }
+    const nitroFull = p.nitro >= 99;
+    if (h.nitroFull !== nitroFull) { h.nitroFull = nitroFull; this.el('nitro-fill').classList.toggle('nitro-flash', nitroFull); }
+    const dmgPct = Math.round(clamp(p.damage, 0, 100) * 2) * 0.5;
+    if (h.dmgPct !== dmgPct) { h.dmgPct = dmgPct; this.el('damage-fill').style.width = `${dmgPct}%`; }
+    const heatPct = Math.round(clamp(p.heat, 0, 100) * 2) * 0.5;
+    if (h.heatPct !== heatPct) { h.heatPct = heatPct; this.el('heat-fill').style.width = `${heatPct}%`; }
     const hvStr = `${Math.round(p.heat)}%`;
     if (h.heatVal !== hvStr) { h.heatVal = hvStr; this.el('heat-val').textContent = hvStr; }
     const dvStr = `${Math.round(p.damage)}%`;
     if (h.dmgVal !== dvStr) { h.dmgVal = dvStr; this.el('damage-val').textContent = dvStr; }
     const showDrift = p.drifting && p.driftTime > 0.35;
-    this.el('drift-banner').classList.toggle('show', showDrift);
-    if (showDrift) this.el('drift-score').textContent = `${p.driftTime.toFixed(1)}s · ${Math.round(p.driftChain) + this.stDriftScore} pts`;
-    this.el('wrongway').classList.toggle('hidden', !(p.wrongT > 0.7 && this.raceState === 'running'));
-    this.el('hud-fps').textContent = `${this.fps} FPS`;
+    if (h.driftOn !== showDrift) { h.driftOn = showDrift; this.el('drift-banner').classList.toggle('show', showDrift); }
+    if (showDrift) {
+      const dtTxt = `${p.driftTime.toFixed(1)}s · ${Math.round(p.driftChain) + this.stDriftScore} pts`;
+      if (h.driftTxt !== dtTxt) { h.driftTxt = dtTxt; this.el('drift-score').textContent = dtTxt; }
+    }
+    const wrongOn = p.wrongT > 0.7 && this.raceState === 'running';
+    if (h.wrongOn !== wrongOn) { h.wrongOn = wrongOn; this.el('wrongway').classList.toggle('hidden', !wrongOn); }
+    const fpsTxt = `${this.fps} FPS`;
+    if (h.fpsTxt !== fpsTxt) { h.fpsTxt = fpsTxt; this.el('hud-fps').textContent = fpsTxt; }
   }
 
   private drawMinimap() {
@@ -3549,6 +3560,8 @@ export class Game {
     this.paused = false;
     this.screen = 'none';
     this.clockStartMs = performance.now();
+    this.autoDprStartMs = 0;
+    this.autoDprFrames = 0;
     this.refreshVisibility();
   }
 
@@ -3796,32 +3809,42 @@ export class Game {
         if (this.player && this.player.vis.paintMat.envMap !== null) {
           this.player.vis.paintMat.envMap = null;
         }
-        // Single hysteretic dynamic resolution scaler using REAL wall-clock elapsed time!
-        if (this.mode === 'race' && !this.paused && this.renderer) {
-          this.autoDprAcc += wallDt;
-          this.autoDprFrames++;
-          if (this.autoDprAcc >= 2.0) {
-            const avgFps = this.autoDprFrames / this.autoDprAcc;
-            this.autoDprAcc = 0; this.autoDprFrames = 0;
-            const cur = this.pixelRatio;
-            const minDpr = this.save.quality === 'low' ? 0.6 : 0.75;
-            const lowThresh = this.save.quality === 'low' ? 30 : 42;
-            if (avgFps < lowThresh && cur > minDpr + 0.02) {
-              this.autoDprGoodWindows = 0;
-              this.pixelRatio = Math.max(minDpr, Math.round((cur - 0.1) * 20) / 20);
-              this.renderer.setPixelRatio(this.pixelRatio);
-              this.onResize();
-            } else if (avgFps > 54 && cur < this.pixelRatioCap - 0.02) {
-              if (++this.autoDprGoodWindows >= 2) {
+        // Single hysteretic dynamic resolution scaler using TRUE uncapped elapsed time.
+        // Rejects invalid windows (tab switches / debugger pauses > 2s single-frame gap) so FPS is never overestimated.
+        if (this.mode === 'race' && !this.paused && this.renderer && !document.hidden) {
+          if (rawDt > 2.0 || this.autoDprStartMs === 0) {
+            this.autoDprStartMs = nowMs;
+            this.autoDprFrames = 0;
+          } else {
+            this.autoDprFrames++;
+            const elapsedSec = (nowMs - this.autoDprStartMs) / 1000;
+            if (elapsedSec >= 2.0) {
+              const avgFps = this.autoDprFrames / elapsedSec;
+              this.autoDprStartMs = nowMs;
+              this.autoDprFrames = 0;
+              const cur = this.pixelRatio;
+              const minDpr = this.save.quality === 'low' ? 0.6 : 0.75;
+              const lowThresh = this.save.quality === 'low' ? 30 : 42;
+              if (avgFps < lowThresh && cur > minDpr + 0.02) {
                 this.autoDprGoodWindows = 0;
-                this.pixelRatio = Math.min(this.pixelRatioCap, Math.round((cur + 0.05) * 20) / 20);
+                this.pixelRatio = Math.max(minDpr, Math.round((cur - 0.1) * 20) / 20);
                 this.renderer.setPixelRatio(this.pixelRatio);
                 this.onResize();
+              } else if (avgFps > 54 && cur < this.pixelRatioCap - 0.02) {
+                if (++this.autoDprGoodWindows >= 2) {
+                  this.autoDprGoodWindows = 0;
+                  this.pixelRatio = Math.min(this.pixelRatioCap, Math.round((cur + 0.05) * 20) / 20);
+                  this.renderer.setPixelRatio(this.pixelRatio);
+                  this.onResize();
+                }
+              } else {
+                this.autoDprGoodWindows = 0;
               }
-            } else {
-              this.autoDprGoodWindows = 0;
             }
           }
+        } else {
+          this.autoDprStartMs = 0;
+          this.autoDprFrames = 0;
         }
         // God rays: visible ONLY when the sun is in view (and OFF on Low!)
         if (ctx.sunShafts) {
