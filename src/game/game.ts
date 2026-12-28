@@ -3440,28 +3440,36 @@ export class Game {
     }
   }
 
+  private hudLast = { pos: '', lap: '', time: '', laptime: '', best: '', last: '', speed: '', unit: '', cond: '', gear: '', nitroVal: '', dmgVal: '', heatVal: '' };
   private updateHUD() {
     const p = this.player; if (!p || !this.raceCfg) return;
-    this.el('hud-pos').innerHTML = `${p.position}<small>/6</small>`;
+    const h = this.hudLast;
+    const totalRacers = this.racers.length || 8;
+    const posKey = `${p.position}/${totalRacers}`;
+    if (h.pos !== posKey) { h.pos = posKey; this.el('hud-pos').innerHTML = `${p.position}<small>/${totalRacers}</small>`; }
     const lapDisp = clamp(this.raceState === 'countdown' ? 1 : Math.floor(p.cum / this.ctx!.td.count) + 1, 1, this.raceCfg.laps);
-    this.el('hud-lap').textContent = `${lapDisp}/${this.raceCfg.laps}`;
-    this.el('hud-time').textContent = fmtTime(this.raceTime);
-    this.el('hud-laptime').textContent = p.lapStart !== null && this.raceState === 'running' ? fmtTime(this.raceTime - p.lapStart) : fmtTime(p.lastLap);
-    this.el('hud-best').textContent = fmtTime(p.bestLap);
-    this.el('hud-last').textContent = fmtTime(p.lastLap);
+    const lapKey = `${lapDisp}/${this.raceCfg.laps}`;
+    if (h.lap !== lapKey) { h.lap = lapKey; this.el('hud-lap').textContent = lapKey; }
+    const timeStr = fmtTime(this.raceTime);
+    if (h.time !== timeStr) { h.time = timeStr; this.el('hud-time').textContent = timeStr; }
+    const ltStr = p.lapStart !== null && this.raceState === 'running' ? fmtTime(this.raceTime - p.lapStart) : fmtTime(p.lastLap);
+    if (h.laptime !== ltStr) { h.laptime = ltStr; this.el('hud-laptime').textContent = ltStr; }
+    const bestStr = fmtTime(p.bestLap);
+    if (h.best !== bestStr) { h.best = bestStr; this.el('hud-best').textContent = bestStr; }
+    const lastStr = fmtTime(p.lastLap);
+    if (h.last !== lastStr) { h.last = lastStr; this.el('hud-last').textContent = lastStr; }
     const kmh = Math.abs(p.vf) * 3.6;
     const isMph = this.save.speedUnit === 'mph';
-    this.el('hud-speed').textContent = String(Math.round(isMph ? kmh * 0.621371 : kmh));
-    const unitEl = this.root.querySelector('#hud-unit');
-    if (unitEl) unitEl.textContent = isMph ? 'MPH' : 'KM/H';
-    const condEl = this.root.querySelector('#hud-cond');
-    if (condEl) {
-      const hl = this.headlightMode === 2 ? 'HIGH' : this.headlightMode === 1 ? 'LOW' : 'OFF';
-      condEl.textContent = `${this.activePreset.label.toUpperCase()} · ${hl}`;
-    }
+    const spdStr = String(Math.round(isMph ? kmh * 0.621371 : kmh));
+    if (h.speed !== spdStr) { h.speed = spdStr; this.el('hud-speed').textContent = spdStr; }
+    const unitStr = isMph ? 'MPH' : 'KM/H';
+    if (h.unit !== unitStr) { h.unit = unitStr; const unitEl = this.root.querySelector('#hud-unit'); if (unitEl) unitEl.textContent = unitStr; }
+    const hl = this.headlightMode === 2 ? 'HIGH' : this.headlightMode === 1 ? 'LOW' : 'OFF';
+    const condStr = `${this.activePreset.label.toUpperCase()} · ${hl}`;
+    if (h.cond !== condStr) { h.cond = condStr; const condEl = this.root.querySelector('#hud-cond'); if (condEl) condEl.textContent = condStr; }
     const gearBand = 34;
     const gear = p.vf < -0.5 ? 'R' : kmh < 2 ? 'N' : String(clamp(Math.floor(kmh / gearBand) + 1, 1, 6));
-    this.el('hud-gear').textContent = gear;
+    if (h.gear !== gear) { h.gear = gear; this.el('hud-gear').textContent = gear; }
     if (gear !== this.lastGear) {
       if (this.lastGear && kmh > 20 && this.raceState === 'running') this.audio.shift();
       this.lastGear = gear;
@@ -3469,13 +3477,16 @@ export class Game {
     const rpm = kmh < 2 ? 0.12 + p.input.throttle * 0.25 : 0.22 + ((kmh / gearBand) % 1) * 0.72;
     this.el('hud-rpm').style.left = `${clamp(rpm, 0, 1) * 100}%`;
     this.el('nitro-fill').style.width = `${p.nitro}%`;
-    this.el('nitro-val').textContent = `${Math.round(p.nitro)}%`;
+    const nvStr = `${Math.round(p.nitro)}%`;
+    if (h.nitroVal !== nvStr) { h.nitroVal = nvStr; this.el('nitro-val').textContent = nvStr; }
     this.el('nitro-meter').classList.toggle('low', p.nitro < 18);
     this.el('nitro-fill').classList.toggle('nitro-flash', p.nitro >= 99);
     this.el('damage-fill').style.width = `${p.damage}%`;
     this.el('heat-fill').style.width = `${clamp(p.heat, 0, 100)}%`;
-    this.el('heat-val').textContent = `${Math.round(p.heat)}%`;
-    this.el('damage-val').textContent = `${Math.round(p.damage)}%`;
+    const hvStr = `${Math.round(p.heat)}%`;
+    if (h.heatVal !== hvStr) { h.heatVal = hvStr; this.el('heat-val').textContent = hvStr; }
+    const dvStr = `${Math.round(p.damage)}%`;
+    if (h.dmgVal !== dvStr) { h.dmgVal = dvStr; this.el('damage-val').textContent = dvStr; }
     const showDrift = p.drifting && p.driftTime > 0.35;
     this.el('drift-banner').classList.toggle('show', showDrift);
     if (showDrift) this.el('drift-score').textContent = `${p.driftTime.toFixed(1)}s · ${Math.round(p.driftChain) + this.stDriftScore} pts`;

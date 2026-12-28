@@ -966,7 +966,7 @@ function buildScenery(env: EnvDef, td: TrackData, scene: THREE.Scene, aoDecals: 
       const s = 0.7 + rnd() * 1.1; dummy.scale.set(s, s * (0.8 + rnd() * 0.7), s); dummy.updateMatrix();
       cacti.setMatrixAt(placed++, dummy.matrix);
     }
-    cacti.count = placed; cacti.castShadow = true; scene.add(cacti);
+    cacti.count = placed; cacti.castShadow = false; cacti.receiveShadow = true; scene.add(cacti);
     // dry scrub
     const scrubGeo = new THREE.ConeGeometry(0.9, 0.8, 7); scrubGeo.translate(0, 0.35, 0);
     const scrubMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 });
@@ -1245,7 +1245,7 @@ function buildScenery(env: EnvDef, td: TrackData, scene: THREE.Scene, aoDecals: 
         dummy.updateMatrix();
         bushes.setMatrixAt(placedB++, dummy.matrix);
       }
-      bushes.count = placedB; bushes.castShadow = true; bushes.receiveShadow = true;
+      bushes.count = placedB; bushes.castShadow = false; bushes.receiveShadow = true;
       scene.add(bushes);
     }
     // grass tuft cards along the road edges
@@ -1514,7 +1514,7 @@ function buildScenery(env: EnvDef, td: TrackData, scene: THREE.Scene, aoDecals: 
       const fin = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), finialMat);
       fin.position.y = 7.45; g.add(fin);
       const cloth = new THREE.Mesh(clothGeo, flagMat);
-      cloth.position.set(0.07, 6.65, 0); cloth.castShadow = true; g.add(cloth);
+      cloth.position.set(0.07, 6.65, 0); cloth.castShadow = false; g.add(cloth);
       scene.add(g);
     };
     {
